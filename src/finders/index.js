@@ -53,8 +53,24 @@ export function readQuery(view, q) {
   };
 }
 
-/** @returns {{rows: object[], found: number, checked: boolean, error?: string}} */
-export async function run(view, query, { game, market, settings, books, now }) {
+/** Waits for something, but not longer than this many milliseconds. Says whether it was in time. */
+async function inTime(job, ms) {
+  if (ms === Infinity) return job.then(() => true);
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(r, Math.max(0, ms), false); });
+  try {
+    return await Promise.race([job.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * until: when to stop waiting for the order books. What is not checked by then is marked as such, and `pending` says how
+ * many that are. The books keep coming in, so asking again later gives the checked result.
+ * @returns {{rows: object[], found: number, pending: number, error?: string}}
+ */
+export async function run(view, query, { game, market, settings, books, now, until = Infinity }) {
   const q = readQuery(view, query);
   const v = VIEWS[view];
   const p = new Pricing(game, market, settings, { maxAgeHours: q.maxAgeHours, now, taxed: q.options.tax !== false });
@@ -65,25 +81,27 @@ export async function run(view, query, { game, market, settings, books, now }) {
   rows.sort(by);
   let found = rows.length;
   let error;
+  let ready = true;
   if (v.checked && books) {
     const top = rows.slice(0, Math.max(CHECK_TOP, q.limit));
     const ids = top.flatMap(booksFor);
     try {
-      await books.load(settings.server, ids);
-      rows = top.map((r) => checkPlaces(p, books, r)).filter(Boolean);
-      for (const r of rows) r.roi = r.cost > 0 ? r.profit / r.cost : 0;
-      for (const r of rows) r.age = p.age(r.at); // It may have moved to another city, with prices of another age.
-      rows = rows.filter((r) => r.always || r.roi >= q.minRoi);
-      rows.sort(by);
-      if (found <= top.length) found = rows.length;
+      ready = await inTime(books.load(settings.server, ids), until - Date.now());
     } catch (err) {
       error = err.message;
     }
+    rows = top.map((r) => (books.has(booksFor(r)) ? checkPlaces(p, books, r) : { ...r, unchecked: true })).filter(Boolean);
+    for (const r of rows) r.roi = r.cost > 0 ? r.profit / r.cost : 0;
+    for (const r of rows) r.age = p.age(r.at); // It may have moved to another city, with prices of another age.
+    rows = rows.filter((r) => r.always || r.roi >= q.minRoi);
+    rows.sort(by);
+    if (found <= top.length) found = rows.length;
   }
   // The same result can be reached from two starting points. The first one is the better one.
   const seen = new Set();
   rows = rows.map((r) => shape(game, p, r)).filter((r) => !seen.has(r.key) && seen.add(r.key));
-  return { found, error, rows: rows.slice(0, q.limit) };
+  rows = rows.slice(0, q.limit);
+  return { found, error, pending: ready ? 0 : rows.filter((r) => r.unchecked).length, rows };
 }
 
 const keyOf = (game, r) => r.key || `${game.items[r.i].id}-${r.q}`;
@@ -112,7 +130,7 @@ function shape(game, p, r) {
     from: r.where || (r.from >= 0 ? CITIES[r.from] : null), phrase: r.phrase, supply: r.supply, to: r.to >= 0 ? CITIES[r.to] : null, how: r.how, tag: r.tag || '', note: r.note || '',
     cost: silver(r.cost), gross: silver(r.gross), price: silver(r.plan?.sale.relist ? r.gross : r.plan?.sale.price), net: silver(r.net), profit: silver(r.profit), roi: Math.round(r.roi * 1e4) / 1e4,
     units: r.units, total: Math.round(r.total), age: r.age, vol: Number.isFinite(r.vol) ? Math.round(r.vol * 10) / 10 : null,
-    makes: r.makes, perFocus: silver(r.perFocus), focusCost: silver(r.focusCost), days: r.days, checked: r.checked ?? null, sellDown: r.sellDown,
+    makes: r.makes, perFocus: silver(r.perFocus), focusCost: silver(r.focusCost), days: r.days, checked: r.checked ?? null, unchecked: r.unchecked, sellDown: r.sellDown,
     buys: r.buys?.map((b) => ({ ...b, city: CITIES[b.city], name: game.items[game.byId.get(b.id)].name, ref: listing(b) })),
     spent: silver(r.spent), earned: silver(r.earned), lines: r.lines(r.actual).map((l) => ({ ...l, silver: silver(l.silver), ref: l.ref && ref(l.ref) })),
   };

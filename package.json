@@ -1,6 +1,6 @@
 {
   "name": "albion-profit-finder",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Finds profitable things to do in Albion Online from game data files and live market prices",
   "private": true,
   "type": "module",

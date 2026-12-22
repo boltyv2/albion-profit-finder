@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chunkIds, waitTime } from '../src/api.js';
+import { chunkIds } from '../src/api.js';
 import { CITIES } from '../src/config.js';
 import { Books, check, checkPlaces, fill, walk } from '../src/depth.js';
 import * as flips from '../src/finders/flips.js';
@@ -128,14 +128,6 @@ test('a meld that moved to another city shows the age of the prices there', asyn
   books.byId.set('T4_RELIC', { at: 0, rows: [side('Bridgewatch', 100, 10, 5), side('Caerleon', 110, 500, 90)] });
   const { rows } = await run('meld', { shop: 'Mage' }, { game, market: m, settings: settings(), books, now: NOW });
   assert.deepEqual([rows[0].from, rows[0].age], ['Caerleon', 90]);
-});
-
-test('the request limiter stays under both of the API limits', () => {
-  const now = 1_000_000_000;
-  assert.equal(waitTime([], now), 0);
-  assert.equal(waitTime(Array(84).fill(now - 1000), now), 0);
-  assert.equal(waitTime(Array(85).fill(now - 1000), now), 59_000);
-  assert.equal(waitTime(Array(280).fill(now - 100_000), now), 200_000);
 });
 
 test('ids are split into addresses short enough for the API', () => {

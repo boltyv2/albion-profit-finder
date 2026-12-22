@@ -103,11 +103,16 @@ async function one(body, id, app) {
     chart.replaceChildren(h('h2', {}, `30 days in ${city}`), h('p', { class: 'dim' }, 'Loading'));
     const mine = `${city}${q}`;
     chart.dataset.want = mine;
+    const slow = setTimeout(() => {
+      if (chart.dataset.want === mine) chart.querySelector('p')?.replaceChildren('The price service is busy. The chart shows up by itself, which can take a few minutes.');
+    }, 5000);
     try {
       const data = await get(`/api/history/${encodeURIComponent(id)}?q=${q}`);
       if (chart.dataset.want === mine) drawChart(chart, city, data.find((d) => d.city === city)?.days || []);
     } catch (err) {
       if (chart.dataset.want === mine) chart.replaceChildren(h('h2', {}, `30 days in ${city}`), h('p', { class: 'dim' }, err.message));
+    } finally {
+      clearTimeout(slow);
     }
   };
   const npc = () => (it.npc ? editable(h('span', {}, `${silver(it.npc)} from the merchant`), [{ side: 'npc', id, name: it.name, graded: false, city: '', q: 1, price: it.npc, own: it.npcOwn ? ['npc'] : [] }], saved, { focus: true }) : null);

@@ -35,7 +35,7 @@ async function api(res, url) {
   if (!service.game || !service.market) return send(res, 503, { error: 'Still starting' });
   const query = Object.fromEntries(url.searchParams);
   if (name === 'find' && Object.hasOwn(VIEWS, arg || '')) return send(res, 200, await service.find(arg, query));
-  if (name === 'overview') return send(res, 200, await service.overview());
+  if (name === 'overview') return send(res, 200, await service.overview(query));
   if (name === 'search') return send(res, 200, service.search(query.text || ''));
   if (name === 'traded') return send(res, 200, await service.traded());
   if (name === 'specs') return send(res, 200, service.specs());

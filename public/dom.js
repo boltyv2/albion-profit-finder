@@ -25,6 +25,12 @@ export const small = (n) => (n >= 10 || Number.isInteger(n) ? silver(n) : n.toLo
 export const percent = (x) => `${Math.round(x * 100).toLocaleString('en-US')}%`;
 /** 0.025 as "2.5%". */
 export const rate = (x) => `${Number((x * 100).toFixed(1))}%`;
+/** Seconds as something to say: "about 40 seconds", "about 2 minutes". */
+export function about(seconds) {
+  if (seconds <= 50) return `about ${Math.max(10, Math.ceil(seconds / 10) * 10)} seconds`;
+  const min = Math.ceil(seconds / 60);
+  return `about ${min} minute${min > 1 ? 's' : ''}`;
+}
 export function age(min) {
   if (min < 1) return 'now';
   if (min < 60) return `${min} min`;

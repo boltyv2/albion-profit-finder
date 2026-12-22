@@ -1,4 +1,4 @@
-import { ageEl, age, amount, get, h, level, percent, pic, post, QUALITY, rate, seg, silver, small, stop, toast } from './dom.js';
+import { about, ageEl, age, amount, get, h, level, percent, pic, post, QUALITY, rate, seg, silver, small, stop, toast } from './dom.js';
 import { closeEditor, editable, editing, pricesIn } from './edit.js';
 import { prices } from './prices.js';
 import { settingsPage } from './settings.js';
@@ -81,7 +81,8 @@ function drawFresh() {
     const bar = h('i');
     bar.style.width = p.total ? `${(p.done / p.total) * 100}%` : '10%';
     const what = { prices: 'Loading prices', 'sales history': 'Loading sales history' }[p.what] || p.what;
-    box.replaceChildren(p.total ? `${what}, ${p.done} of ${p.total}` : what, h('div', { class: 'meter' }, bar));
+    const wait = state.waiting > 3 ? `, waiting ${about(state.waiting)} for the price service` : '';
+    box.replaceChildren((p.total ? `${what}, ${p.done} of ${p.total}` : what) + wait, h('div', { class: 'meter' }, bar));
   } else {
     const min = Math.floor((state.now - state.pricesAt) / 60_000);
     box.replaceChildren(
@@ -244,7 +245,7 @@ function queryFor(view) {
 }
 
 export function itemCell(r, asButton = true) {
-  const more = [r.maxQ > 1 ? QUALITY[r.q] : null, r.makes > 1 ? `makes ${small(Math.round(r.makes * 10) / 10)}` : null, r.tag || null].filter(Boolean).join(', ');
+  const more = [r.maxQ > 1 ? QUALITY[r.q] : null, r.makes > 1 ? `makes ${small(Math.round(r.makes * 10) / 10)}` : null, r.tag || null, r.unchecked ? 'not checked' : null].filter(Boolean).join(', ');
   return h(asButton ? 'button' : 'span', { class: 'item', type: asButton ? 'button' : null }, pic(r.id, r.q),
     h('span', { class: 'name' }, r.name), h('span', { class: 'sub' }, r.tier ? level(r.tier, r.ench) : null, more ? `  ${more}` : ''));
 }
@@ -279,23 +280,57 @@ function cell(key, r) {
   }
 }
 
+/**
+ * What to say while the price service keeps the order books waiting, and when to look again.
+ * `again` runs until the check is done, unless the page has moved on.
+ */
+let lookAgain;
+function pendingNote(box, data, again) {
+  clearTimeout(lookAgain);
+  if (!data.pending) { box.replaceChildren(); return; }
+  box.replaceChildren(h('p', { class: 'notice' },
+    `${data.pending === 1 ? 'One result is' : `${data.pending} results are`} not checked against the order book yet, because the price service is busy. The real profit is often much lower, since fewer may be for sale than it says. This updates by itself ${data.wait > 3 ? `in ${about(data.wait)}` : 'in a moment'}.`));
+  const look = () => {
+    if (!box.isConnected) return;
+    if (editing()) lookAgain = setTimeout(look, 2000); // Not under someone who is typing a price.
+    else again();
+  };
+  lookAgain = setTimeout(look, Math.min(Math.max(data.wait + 2, 3), 20) * 1000);
+}
+
+/** The open panel showed an unchecked result, and now the check is in. */
+function checkedPanel(view, rows) {
+  if (detail.hidden || opened?.view !== view || !opened.row.unchecked) return;
+  const row = rows.find((r) => r.key === opened.row.key);
+  if (row) { openDetail(view, row, opened.query, { stay: true }); return; }
+  detail.replaceChildren(detail.querySelector('.head'), h('p', { class: 'notice' }, 'The order book is checked now: too few are really for sale at this price. That is why it left the list.'));
+}
+
 async function results(view) {
   const v = VIEWS[view];
   const count = h('p', { class: 'count', role: 'status' });
   const own = h('p', { class: 'count own' });
+  const busy = h('div', { role: 'status' });
   const holder = h('div');
-  const load = async () => {
+  /** quiet: only look whether the order books have come in, and leave the list alone until they have. */
+  const load = async ({ quiet = false } = {}) => {
     const mine = ++request;
-    holder.firstChild?.setAttribute('aria-busy', 'true');
+    if (!quiet) holder.firstChild?.setAttribute('aria-busy', 'true');
     if (!holder.firstChild) count.textContent = 'Searching';
     let data;
     try {
-      data = await get(`/api/find/${view}?${queryFor(view)}`);
+      data = await get(`/api/find/${view}?${queryFor(view)}${quiet ? '&wait=0' : ''}`);
     } catch (err) {
-      if (mine === request) { count.textContent = err.message; holder.replaceChildren(); }
+      if (mine !== request) return;
+      if (quiet) { lookAgain = setTimeout(() => { if (busy.isConnected) load({ quiet: true }); }, 10_000); return; }
+      count.textContent = err.message;
+      holder.replaceChildren();
       return;
     }
     if (mine !== request) return;
+    pendingNote(busy, data, () => load({ quiet: true }));
+    if (quiet && data.pending) return;
+    if (quiet) checkedPanel(view, data.rows);
     shownAt = stamp();
     own.replaceChildren(...ownLine());
     const cols = [...v.columns];
@@ -335,7 +370,7 @@ async function results(view) {
     bar.replaceWith(next);
     bar = next;
     load();
-  }), h('div', { class: 'counts' }, count, own), holder);
+  }), h('div', { class: 'counts' }, count, own), busy, holder);
   reload = load;
   await load();
 }
@@ -368,26 +403,36 @@ const empty = () => h('p', { class: 'intro' }, app.state.ready
 /* ---------- Overview ---------- */
 
 async function overview() {
+  const busy = h('div', { role: 'status' });
   const holder = h('div', { class: 'sections' });
   main.replaceChildren(h('h1', {}, 'What pays best right now'),
-    h('p', { class: 'intro' }, `Limited to what you can pay for, carry and sell in a day with ${silver(app.state.settings.budget)} silver. Pick a line to see the full calculation.`), bonusLine(), status(), cityBar(draw), holder);
+    h('p', { class: 'intro' }, `Limited to what you can pay for, carry and sell in a day with ${silver(app.state.settings.budget)} silver. Pick a line to see the full calculation.`), bonusLine(), status(), cityBar(draw), busy, holder);
   reload = draw;
+  await fillOverview(busy, holder);
+}
+
+async function fillOverview(busy, holder, quiet = false) {
   const mine = ++request;
   let data;
   try {
-    data = await get('/api/overview');
+    data = await get(`/api/overview${quiet ? '?wait=0' : ''}`);
   } catch (err) {
-    if (mine === request) holder.replaceChildren(h('p', {}, err.message));
+    if (mine !== request) return;
+    if (quiet) lookAgain = setTimeout(() => { if (busy.isConnected) fillOverview(busy, holder, true); }, 10_000);
+    else holder.replaceChildren(h('p', {}, err.message));
     return;
   }
   if (mine !== request) return;
+  pendingNote(busy, data, () => fillOverview(busy, holder, true));
+  if (quiet && data.pending) return;
+  if (quiet && opened) checkedPanel(opened.view, data.sections.find((s) => s.view === opened.view)?.rows || []);
   shownAt = stamp();
   const unit = { farm: 'per plot a day', labour: 'per job' };
-  holder.replaceChildren(...data.map((s) => h('section', { class: 'section', 'data-group': VIEWS[s.view].group },
+  holder.replaceChildren(...data.sections.map((s) => h('section', { class: 'section', 'data-group': VIEWS[s.view].group },
     h('header', {}, h('h2', {}, pic(VIEWS[s.view].icon), VIEWS[s.view].name), h('a', { href: `#${s.view}` }, s.rows.length ? `See all ${VIEWS[s.view].name.toLowerCase().replace('black market', 'Black Market')}` : 'Open')),
     s.rows.length ? s.rows.map((r) => h('button', { class: 'pick', type: 'button', onclick: () => openDetail(s.view, r, String(new URLSearchParams(s.query))) },
       h('span', { class: 'item' }, pic(r.id, r.q), h('span', { class: 'name' }, `${r.name} `, level(r.tier, r.ench)),
-        h('span', { class: 'sub' }, stop(r.from), r.to && r.to !== r.from ? stop(r.to) : null, r.maxQ > 1 && ['flips', 'trade', 'enchant'].includes(s.view) ? QUALITY[r.q] : null)),
+        h('span', { class: 'sub' }, stop(r.from), r.to && r.to !== r.from ? stop(r.to) : null, [r.maxQ > 1 && ['flips', 'trade', 'enchant'].includes(s.view) ? QUALITY[r.q] : null, r.unchecked ? 'not checked' : null].filter(Boolean).join(', '))),
       h('span', { class: 'right' }, h('div', { class: `num total ${r.total < 0 ? 'bad' : 'good'}` }, silver(r.total)), h('div', { class: 'dim num' }, unit[s.view] || (r.units > 1 ? `${silver(r.units)} at ${silver(r.profit)}` : 'for one'))))) : h('p', { class: 'dim' }, 'Nothing profitable right now.'))));
 }
 
@@ -438,6 +483,7 @@ export function openDetail(view, r, query, { stay = false, notice = [] } = {}) {
       h('dl', { class: 'ledger' }, line('You pay', null, -(r.spent ?? r.cost * r.units)), line(r.lines.some((l) => l.text.startsWith('Market taxes are not')) ? 'You get' : 'You get after taxes', null, r.earned ?? r.net * r.units), line('Profit', null, r.total, 'sum')),
     ] : []),
     ...(r.focusCost ? [h('p', { class: 'dim' }, `Uses ${silver(r.focusCost)} focus${r.perFocus ? ` each, worth ${small(r.perFocus)} silver a point` : ''}.`)] : []),
+    ...(r.unchecked ? [h('p', { class: 'notice' }, 'This is not checked against the order book yet. The real profit is often much lower, since fewer may be for sale than it says.')] : []),
     ...(r.checked === false ? [h('p', { class: 'notice' }, 'The order book is missing recent entries for some of this, so how many you can do is a guess based on daily sales.')] : []),
     ...(view === 'meld' && r.total < 0 ? [h('p', { class: 'notice' }, 'This one loses silver on average right now.')] : []),
     ...(r.note ? [h('p', { class: 'notice' }, r.note)] : []),

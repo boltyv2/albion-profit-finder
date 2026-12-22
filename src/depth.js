@@ -1,29 +1,45 @@
 // Checks a trade against the order book: how many can really be bought and sold before the profit is gone.
 import { BLACK_MARKET, CITIES } from './config.js';
-import { apiGet, chunkIds, eachLimit } from './api.js';
+import { apiGet, chunkIds, eachLimit, SOON } from './api.js';
 import { minutes } from './market.js';
 
 const KEEP = 3 * 60_000;
 const SLACK = 15; // minutes a level may be older than the newest price and still count
 
 export class Books {
-  constructor() {
+  constructor(fetchFrom = apiGet) {
+    this.fetchFrom = fetchFrom;
     this.byId = new Map();
+    this.coming = new Map(); // What has been asked for and is not here yet.
     this.server = null;
   }
 
+  /** Fetches the books that are missing or too old. Asking again for one that is on its way does not ask the API twice. */
   async load(server, ids) {
     if (server !== this.server) {
       this.byId.clear();
+      this.coming.clear();
       this.server = server;
     }
-    const need = [...new Set(ids)].filter((id) => !(Date.now() - (this.byId.get(id)?.at || 0) < KEEP));
-    await eachLimit(chunkIds(need), 3, async (chunk) => {
-      const rows = await apiGet(server, `orderbook/${encodeURI(chunk.join(','))}`, 2);
-      const at = Date.now();
-      for (const id of chunk) this.byId.set(id, { at, rows: [] });
-      for (const r of rows) this.byId.get(r.item_id)?.rows.push(r);
-    });
+    const want = [...new Set(ids)].filter((id) => !(Date.now() - (this.byId.get(id)?.at || 0) < KEEP));
+    const need = want.filter((id) => !this.coming.has(id));
+    if (need.length) {
+      const batch = eachLimit(chunkIds(need), 3, async (chunk) => {
+        const rows = await this.fetchFrom(server, `orderbook/${encodeURI(chunk.join(','))}`, { tries: 2, kind: SOON });
+        if (server !== this.server) return; // Another server was picked meanwhile.
+        const at = Date.now();
+        for (const id of chunk) this.byId.set(id, { at, rows: [] });
+        for (const r of rows) this.byId.get(r.item_id)?.rows.push(r);
+      }).finally(() => { for (const id of need) if (this.coming.get(id) === batch) this.coming.delete(id); });
+      batch.catch(() => {}); // Whoever is still waiting hears about it below.
+      for (const id of need) this.coming.set(id, batch);
+    }
+    await Promise.all(new Set(want.map((id) => this.coming.get(id))));
+  }
+
+  /** Whether there is a book for all of these, even one from a few minutes ago. */
+  has(ids) {
+    return ids.every((id) => this.byId.has(id));
   }
 
   /** One side of the book, best price first, without levels left over from older scans. */

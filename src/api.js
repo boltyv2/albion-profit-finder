@@ -2,42 +2,56 @@
 // project's limits (100 requests a minute, 300 per five minutes) hold for the whole program.
 import { API_HOSTS, USER_AGENT } from './config.js';
 
-const PER_MINUTE = 85;
-const PER_FIVE_MINUTES = 280;
+// What someone is waiting for may use nearly all of that. Filling the price tables in the background stops earlier,
+// so a search finds room even while everything is being fetched.
+export const SOON = { minute: 92, five: 285 };
+export const LATER = { minute: 70, five: 235 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-let sent = [];
-let blockedUntil = 0;
-let gate = Promise.resolve();
-
-/** How long to wait before the next request is allowed. Exported for the tests. */
-export function waitTime(times, now) {
+/** How long to wait before the next request is allowed. */
+export function waitTime(times, now, { minute: perMinute, five: perFive } = SOON) {
   const inWindow = (ms) => times.filter((t) => now - t < ms);
   const minute = inWindow(60_000);
   const five = inWindow(300_000);
   let wait = 0;
-  if (minute.length >= PER_MINUTE) wait = Math.max(wait, minute[minute.length - PER_MINUTE] + 60_000 - now);
-  if (five.length >= PER_FIVE_MINUTES) wait = Math.max(wait, five[five.length - PER_FIVE_MINUTES] + 300_000 - now);
+  if (minute.length >= perMinute) wait = Math.max(wait, minute[minute.length - perMinute] + 60_000 - now);
+  if (five.length >= perFive) wait = Math.max(wait, five[five.length - perFive] + 300_000 - now);
   return wait;
 }
 
-function takeTurn() {
-  gate = gate.then(async () => {
-    for (;;) {
-      const now = Date.now();
-      const wait = Math.max(waitTime(sent, now), blockedUntil - now);
-      if (wait <= 0) break;
-      await sleep(wait + 50);
-    }
-    sent.push(Date.now());
-    if (sent.length > 600) sent = sent.slice(-300);
-  });
-  return gate;
+/** Hands out the turns to ask the API. Each kind has a queue of its own, so nobody stands behind a long download. */
+export class Turns {
+  constructor({ now = Date.now, pause = sleep } = {}) {
+    this.now = now;
+    this.pause = pause;
+    this.sent = [];
+    this.blockedUntil = 0;
+    this.queues = new Map();
+  }
+
+  /** Milliseconds until this kind may ask again. */
+  left(kind) {
+    return Math.max(0, waitTime(this.sent, this.now(), kind), this.blockedUntil - this.now());
+  }
+
+  take(kind) {
+    const turn = (this.queues.get(kind) || Promise.resolve()).then(async () => {
+      for (let wait = this.left(kind); wait > 0; wait = this.left(kind)) await this.pause(wait + 50);
+      this.sent.push(this.now());
+      if (this.sent.length > 600) this.sent = this.sent.slice(-300);
+    });
+    this.queues.set(kind, turn);
+    return turn;
+  }
 }
 
-export async function apiGet(server, path, tries = 3) {
+const turns = new Turns();
+/** Seconds the price service makes this kind of request wait right now. */
+export const busyFor = (kind) => Math.ceil(turns.left(kind) / 1000);
+
+export async function apiGet(server, path, { tries = 3, kind = LATER } = {}) {
   for (let attempt = 1; ; attempt++) {
-    await takeTurn();
+    await turns.take(kind);
     let res;
     try {
       res = await fetch(`${API_HOSTS[server]}/api/v2/stats/${path}`, {
@@ -52,7 +66,7 @@ export async function apiGet(server, path, tries = 3) {
     }
     if (res.status === 429) {
       const reset = Number(res.headers.get('ratelimit-reset')) * 1000;
-      blockedUntil = reset > Date.now() ? Math.min(reset, Date.now() + 300_000) : Date.now() + 60_000;
+      turns.blockedUntil = reset > Date.now() ? Math.min(reset, Date.now() + 300_000) : Date.now() + 60_000;
     } else if (res.status < 500 || attempt >= tries) {
       throw new Error(`The price API answered ${res.status}`);
     } else {

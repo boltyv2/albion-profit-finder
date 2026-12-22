@@ -1,6 +1,6 @@
 // Holds the running state: game data, prices, settings, and the clock that keeps them fresh.
 import * as gamedata from './gamedata.js';
-import { apiGet } from './api.js';
+import { apiGet, busyFor, LATER, SOON } from './api.js';
 import { CITIES, VERSION } from './config.js';
 import { Books } from './depth.js';
 import { run, VIEWS } from './finders/index.js';
@@ -15,6 +15,9 @@ const HOUR = 3_600_000;
 const HISTORY_EVERY = 6 * HOUR;
 const GAME_CHECK_EVERY = 7 * 24 * HOUR;
 const UPDATE_CHECK_EVERY = 6 * HOUR;
+// How long a page waits for the order books before it shows what it has.
+const PATIENCE = 6000;
+const PATIENCE_OVERVIEW = 12_000;
 
 // What the overview shows, in reading order.
 const OVERVIEW = [
@@ -135,8 +138,8 @@ export class Service {
   }
 
   /** Everything a search needs, with the player's own prices on top of the market's. */
-  context() {
-    return { game: this.game, market: withOwn(this.market, this.own.list(this.settings.server)), settings: this.settings, books: this.books };
+  context(until) {
+    return { until, game: this.game, market: withOwn(this.market, this.own.list(this.settings.server)), settings: this.settings, books: this.books };
   }
 
   async setPrices(prices) {
@@ -186,6 +189,7 @@ export class Service {
       own: game ? this.own.list(this.settings.server).length : 0,
       taxes: game ? { sale: salesTax(game.constants, this.settings), setup: game.constants.setupFee } : null,
       cities: CITIES,
+      waiting: busyFor(LATER),
       version: short(VERSION),
       update: this.update,
     };
@@ -195,25 +199,34 @@ export class Service {
     const hit = this.cache.get(key);
     if (hit && Date.now() - hit.at < 60_000) return hit.value;
     const value = await make();
+    if (value.pending) return value; // Not finished, so worth asking again.
     if (this.cache.size > 60) this.cache.clear();
     this.cache.set(key, { at: Date.now(), value });
     return value;
   }
 
-  find(view, query) {
-    return this.cached(`${view}?${JSON.stringify(query)}`, () => run(view, query, this.context()));
+  /** When to stop waiting for the order books. There is no point in waiting when the price service will not answer in time. */
+  deadline(wait, patience) {
+    return Date.now() + (wait === '0' || busyFor(SOON) * 1000 > patience ? 0 : patience);
   }
 
-  async overview() {
+  /** `wait=0` is the page looking whether the order books have come in: it gets an answer at once. */
+  find(view, { wait, ...query }) {
+    const until = this.deadline(wait, PATIENCE);
+    return this.cached(`${view}?${JSON.stringify(query)}`, async () => ({ ...await run(view, query, this.context(until)), wait: busyFor(SOON) }));
+  }
+
+  async overview({ wait } = {}) {
+    const until = this.deadline(wait, PATIENCE_OVERVIEW);
     return this.cached('overview', async () => {
       const out = [];
-      const context = this.context();
+      const context = this.context(until);
       for (const [view, query] of OVERVIEW) {
         const r = await run(view, { ...query, limit: '3' }, context);
-        out.push({ view, query, found: r.found, rows: r.rows });
+        out.push({ view, query, found: r.found, pending: r.pending, rows: r.rows });
         await new Promise(setImmediate); // Let other requests in between the searches.
       }
-      return out;
+      return { sections: out, pending: out.reduce((n, s) => n + s.pending, 0), wait: busyFor(SOON) };
     });
   }
 
@@ -259,7 +272,7 @@ export class Service {
   history(id, q) {
     return this.cached(`history ${id} ${q}`, async () => {
       const from = new Date(Date.now() - 30 * 24 * HOUR).toISOString().slice(0, 10);
-      const rows = await apiGet(this.settings.server, `history/${encodeURI(id)}?time-scale=24&date=${from}&qualities=${q}`, 2);
+      const rows = await apiGet(this.settings.server, `history/${encodeURI(id)}?time-scale=24&date=${from}&qualities=${q}`, { tries: 2, kind: SOON });
       return rows.filter((r) => CITIES.includes(r.location)).map((r) => ({
         city: r.location, days: r.data.map((d) => ({ day: d.timestamp.slice(0, 10), price: d.avg_price, sold: d.item_count })),
       }));
