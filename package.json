@@ -1,0 +1,15 @@
+{
+  "name": "albion-profit-finder",
+  "version": "1.0.0",
+  "description": "Finds profitable things to do in Albion Online from game data files and live market prices",
+  "private": true,
+  "type": "module",
+  "main": "src/server.js",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "gamedata": "node src/gamedata.js",
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}

@@ -1,0 +1,255 @@
+// Holds the running state: game data, prices, settings, and the clock that keeps them fresh.
+import * as gamedata from './gamedata.js';
+import { apiGet } from './api.js';
+import { CITIES } from './config.js';
+import { Books } from './depth.js';
+import { run, VIEWS } from './finders/index.js';
+import { Market } from './market.js';
+import { hideoutSummary } from './places.js';
+import { indexGame, Pricing } from './pricing.js';
+import * as store from './settings.js';
+
+const HOUR = 3_600_000;
+const HISTORY_EVERY = 6 * HOUR;
+const GAME_CHECK_EVERY = 7 * 24 * HOUR;
+
+// What the overview shows, in reading order.
+const OVERVIEW = [
+  ['flips', {}], ['trade', { route: 'travel' }], ['enchant', { sellWhere: 'nobm' }], ['craft', {}], ['refine', {}], ['food', {}],
+  ['transmute', {}], ['meld', {}], ['farm', {}], ['labour', {}],
+];
+
+export class Service {
+  constructor() {
+    this.game = null;
+    this.market = null;
+    this.settings = store.DEFAULTS;
+    this.books = new Books();
+    this.step = { what: 'Starting', done: 0, total: 0 };
+    this.error = null;
+    this.cache = new Map();
+    this.busy = null;
+  }
+
+  async start() {
+    this.settings = await store.load();
+    try {
+      let game = await gamedata.load();
+      if (!game) game = await this.buildGame();
+      this.game = indexGame(game);
+    } catch (err) {
+      this.step = null;
+      this.error = `Could not get the game files: ${err.message}`;
+      return;
+    }
+    await this.openMarket();
+    setInterval(() => this.tick(), 20_000).unref();
+    this.tick();
+    if (Date.now() - Date.parse(this.game.version.builtAt) > GAME_CHECK_EVERY) this.checkGame();
+  }
+
+  buildGame() {
+    return gamedata.build((done, total) => { this.step = { what: 'Downloading game files', done, total }; });
+  }
+
+  /** A new game patch changes recipes and items, so rebuild when the dump has moved on. */
+  async checkGame() {
+    try {
+      const v = await gamedata.latestVersion();
+      if (v.sha === this.game.version.sha) return;
+      const game = indexGame(await gamedata.build());
+      this.game = game;
+      await this.openMarket();
+      this.tick();
+    } catch { /* The files already here still work. */ }
+  }
+
+  async openMarket() {
+    const market = new Market(this.game.items.map((i) => i.id), this.settings.server);
+    await market.restore();
+    if (market.server !== this.settings.server) return; // Another server was picked meanwhile.
+    this.market = market;
+    this.cache.clear();
+    this.step = null;
+  }
+
+  tick() {
+    const every = this.settings.autoRefresh * 60_000;
+    if (this.market.pricesAt === 0 || (every && Date.now() - this.market.pricesAt > every)) this.refresh();
+    else if (Date.now() - this.market.historyAt > HISTORY_EVERY) this.refresh({ prices: false });
+  }
+
+  /** Loads prices first, so the page has something to show, then sales history when it is due. */
+  refresh({ prices = true } = {}) {
+    const { market } = this;
+    if (!market || this.busy === market) return;
+    this.busy = market;
+    (async () => {
+      try {
+        if (prices) {
+          await market.loadExtras();
+          await market.loadPrices();
+          this.cache.clear();
+          await market.save();
+        }
+        if (Date.now() - market.historyAt > HISTORY_EVERY) {
+          await market.loadHistory();
+          this.cache.clear();
+          await market.save();
+        }
+        this.error = market.error;
+      } catch (err) {
+        this.error = err.message;
+        market.pricesAt ||= 1; // Wait for the next round instead of asking again at once.
+      } finally {
+        market.progress = null;
+        if (this.busy === market) this.busy = null;
+      }
+    })();
+  }
+
+  async setSettings(input) {
+    const before = this.settings;
+    this.settings = store.clean(input, before);
+    await store.save(this.settings);
+    this.cache.clear();
+    if (this.settings.server !== before.server && this.game) {
+      await this.openMarket();
+      this.tick();
+    }
+    return this.settings;
+  }
+
+  state() {
+    const { market: m, game } = this;
+    const now = Date.now();
+    return {
+      ready: !!(game && m && m.pricesAt > 1),
+      progress: this.step || m?.progress || null,
+      error: this.error,
+      now,
+      pricesAt: m?.pricesAt > 1 ? m.pricesAt : 0,
+      historyAt: m?.historyAt || 0,
+      gold: m?.gold || null,
+      bonuses: (m?.festivities || []).filter((f) => f.start <= now && now < f.end && game.daily[f.name])
+        .map((f) => ({ ...game.daily[f.name], end: f.end })),
+      game: game ? { date: game.version.date, items: game.items.length, recipes: game.recipes.length } : null,
+      settings: this.settings,
+      cities: CITIES,
+    };
+  }
+
+  async cached(key, make) {
+    const hit = this.cache.get(key);
+    if (hit && Date.now() - hit.at < 60_000) return hit.value;
+    const value = await make();
+    if (this.cache.size > 60) this.cache.clear();
+    this.cache.set(key, { at: Date.now(), value });
+    return value;
+  }
+
+  find(view, query) {
+    return this.cached(`${view}?${JSON.stringify(query)}`, () => run(view, query, this));
+  }
+
+  async overview() {
+    return this.cached('overview', async () => {
+      const out = [];
+      for (const [view, query] of OVERVIEW) {
+        const r = await run(view, { ...query, limit: '3' }, this);
+        out.push({ view, found: r.found, rows: r.rows });
+        await new Promise(setImmediate); // Let other requests in between the searches.
+      }
+      return out;
+    });
+  }
+
+  search(text) {
+    const words = text.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
+    if (!words.length) return [];
+    // "8.1" finds tier 8 enchantment 1, so every word can be a name part or a level.
+    const hits = [];
+    for (const it of this.game.items) {
+      const hay = `${it.name} ${it.tier}.${it.ench} t${it.tier}`.toLowerCase();
+      if (words.every((w) => hay.includes(w))) hits.push(it);
+      if (hits.length >= 400) break;
+    }
+    return hits.sort((a, b) => a.name.length - b.name.length || a.tier - b.tier || a.ench - b.ench).slice(0, 40)
+      .map((it) => ({ id: it.id, name: it.name, tier: it.tier, ench: it.ench }));
+  }
+
+  item(id) {
+    const i = this.game.byId.get(id);
+    if (i === undefined) return null;
+    const it = this.game.items[i];
+    const p = new Pricing(this.game, this.market, this.settings, { maxAgeHours: 1e6 });
+    const { market: m } = this;
+    const cells = [];
+    CITIES.forEach((city, c) => {
+      for (let q = 1; q <= Math.max(1, it.q); q++) {
+        const s = m.slot(i, c, q);
+        if (!m.ask[s] && !m.bid[s] && !m.avg[s]) continue;
+        cells.push({
+          city, q, ask: m.ask[s], askAge: m.ask[s] ? p.age(m.askAt[s]) : null, bid: m.bid[s], bidAge: m.bid[s] ? p.age(m.bidAt[s]) : null,
+          avg: Math.round(m.avg[s]), vol: Math.round(m.vol[s] * 10) / 10,
+        });
+      }
+    });
+    return {
+      id, name: it.name, tier: it.tier, ench: it.ench, weight: it.w, maxQ: Math.max(1, it.q), cells, gear: this.game.gear[i],
+      npc: this.game.npc[id] ? Math.round(this.game.npc[id] * this.settings.silverFactor) : null,
+      siblings: [0, 1, 2, 3, 4].map((e) => siblingId(id, e)).filter((x) => this.game.byId.has(x)),
+    };
+  }
+
+  history(id, q) {
+    return this.cached(`history ${id} ${q}`, async () => {
+      const from = new Date(Date.now() - 30 * 24 * HOUR).toISOString().slice(0, 10);
+      const rows = await apiGet(this.settings.server, `history/${encodeURI(id)}?time-scale=24&date=${from}&qualities=${q}`, 2);
+      return rows.filter((r) => CITIES.includes(r.location)).map((r) => ({
+        city: r.location, days: r.data.map((d) => ({ day: d.timestamp.slice(0, 10), price: d.avg_price, sold: d.item_count })),
+      }));
+    });
+  }
+
+  /** The items with the most silver changing hands, across every city the player uses. */
+  traded() {
+    return this.cached('traded', async () => {
+      const p = new Pricing(this.game, this.market, this.settings);
+      const { market: m } = this;
+      const rows = this.game.items.map((it, i) => {
+        let sold = 0;
+        let silver = 0;
+        for (const c of [0, ...p.cities]) {
+          for (let q = 1; q <= it.q; q++) {
+            const s = m.slot(i, c, q);
+            sold += m.vol[s];
+            silver += m.vol[s] * m.avg[s];
+          }
+        }
+        return { id: it.id, name: it.name, tier: it.tier, ench: it.ench, sold: Math.round(sold), silver: Math.round(silver), price: sold ? Math.round(silver / sold) : 0 };
+      });
+      return rows.sort((a, b) => b.silver - a.silver).slice(0, 100);
+    });
+  }
+
+  /** Every zone a hideout can stand in, and what the player's own one gives. */
+  hideouts() {
+    return {
+      zones: Object.entries(this.game.hideouts).map(([name, z]) => [name, z.what]).sort((a, b) => a[0].localeCompare(b[0])),
+      mine: hideoutSummary({ game: this.game, s: this.settings }),
+    };
+  }
+
+  specs() {
+    return [...new Set(this.game.recipes.filter((r) => r.focus && r.cat).map((r) => r.cat)), 'farming'].sort();
+  }
+}
+
+function siblingId(id, e) {
+  const base = id.replace(/(_LEVEL\d)?@\d$/, '');
+  if (/_LEVEL\d@\d$/.test(id)) return e ? `${base}_LEVEL${e}@${e}` : base;
+  return e ? `${base}@${e}` : base;
+}
+
+export { VIEWS };

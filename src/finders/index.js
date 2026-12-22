@@ -1,0 +1,113 @@
+// Runs a view: find, filter, check against the order book, sort and shape for the page.
+import { CITIES, RESTS } from '../config.js';
+import { booksFor, checkPlaces } from '../depth.js';
+import { Pricing } from '../pricing.js';
+import * as craft from './craft.js';
+import * as farm from './farm.js';
+import * as flips from './flips.js';
+import * as labour from './labour.js';
+import * as meld from './meld.js';
+import * as trade from './trade.js';
+import * as transmute from './transmute.js';
+
+export const VIEWS = {
+  flips: { finder: flips, options: {}, minVol: 0, checked: true },
+  enchant: { finder: flips, options: { only: true, sell: 'any', sellWhere: 'any' }, minVol: 1, checked: true },
+  trade: { finder: trade, options: {}, minVol: 1, checked: true },
+  craft: { finder: craft, options: { groups: ['gear', 'mounts', 'other'] }, minVol: 1, checked: true },
+  refine: { finder: craft, options: { groups: ['refining'] }, minVol: 1, checked: true },
+  food: { finder: craft, options: { groups: ['food'] }, minVol: 1, checked: true },
+  transmute: { finder: transmute, options: {}, minVol: 1, checked: true },
+  meld: { finder: meld, options: { losing: false }, minVol: 0, checked: true },
+  farm: { finder: farm, options: {}, minVol: 1 },
+  labour: { finder: labour, options: {}, minVol: 0 },
+};
+
+// Allowed values for what the page can ask for. Anything else is ignored.
+const CHOICES = {
+  buy: ['now', 'order'], sell: ['any', 'now', 'order'], sellWhere: ['any', 'city', 'bm', 'nobm'], buyWhere: ['city', 'any'],
+  route: ['any', 'travel', 'same'], city: ['any', ...CITIES.slice(1), 'hideout', 'island', ...RESTS],
+};
+const SORTS = {
+  total: (r) => r.total, profit: (r) => r.profit, roi: (r) => r.roi, perFocus: (r) => r.perFocus || 0, vol: (r) => r.vol ?? Infinity,
+  age: (r) => -r.age, cost: (r) => -r.cost,
+};
+const CHECK_TOP = 120;
+
+export function readQuery(view, q) {
+  const options = { ...VIEWS[view].options };
+  for (const [k, allowed] of Object.entries(CHOICES)) if (allowed.includes(q[k])) options[k] = q[k];
+  if (q.focus === '1') options.focus = true;
+  if (q.enchant === '0') options.enchant = false;
+  if (q.losing === '1') options.losing = true;
+  const n = (k, fallback) => (q[k] !== undefined && q[k] !== '' && Number.isFinite(Number(q[k])) ? Number(q[k]) : fallback);
+  const list = (k) => (q[k] ? String(q[k]).split(',').map(Number).filter(Number.isInteger) : null);
+  return {
+    options,
+    maxAgeHours: Math.min(168, Math.max(0.25, n('age', VIEWS[view].finder.maxAgeHours))),
+    tiers: list('tiers'), enchants: list('ench'), text: String(q.text || '').trim().toLowerCase().slice(0, 60),
+    from: CITIES.indexOf(q.from), to: CITIES.indexOf(q.to), shop: String(q.shop || ''), fragment: String(q.fragment || ''),
+    minVol: n('vol', VIEWS[view].minVol), minRoi: n('roi', 0) / 100, sort: SORTS[q.sort] ? q.sort : 'total',
+    limit: Math.min(300, Math.max(1, n('limit', 100))),
+  };
+}
+
+/** @returns {{rows: object[], found: number, checked: boolean, error?: string}} */
+export async function run(view, query, { game, market, settings, books, now }) {
+  const q = readQuery(view, query);
+  const v = VIEWS[view];
+  const p = new Pricing(game, market, settings, { maxAgeHours: q.maxAgeHours, now });
+  let rows = v.finder.find(p, q.options).filter((r) => keep(game, r, q));
+  for (const r of rows) r.roi = r.cost > 0 ? r.profit / r.cost : 0;
+  for (const r of rows) r.age = p.age(r.at);
+  const by = (a, b) => SORTS[q.sort](b) - SORTS[q.sort](a) || b.total - a.total;
+  rows.sort(by);
+  let found = rows.length;
+  let error;
+  if (v.checked && books) {
+    const top = rows.slice(0, Math.max(CHECK_TOP, q.limit));
+    const ids = top.flatMap(booksFor);
+    try {
+      await books.load(settings.server, ids);
+      rows = top.map((r) => checkPlaces(p, books, r)).filter(Boolean);
+      for (const r of rows) r.roi = r.cost > 0 ? r.profit / r.cost : 0;
+      rows = rows.filter((r) => r.always || r.roi >= q.minRoi);
+      rows.sort(by);
+      if (found <= top.length) found = rows.length;
+    } catch (err) {
+      error = err.message;
+    }
+  }
+  // The same result can be reached from two starting points. The first one is the better one.
+  const seen = new Set();
+  rows = rows.map((r) => shape(game, p, r)).filter((r) => !seen.has(r.key) && seen.add(r.key));
+  return { found, error, rows: rows.slice(0, q.limit) };
+}
+
+function keep(game, r, q) {
+  const it = game.items[r.i];
+  if (q.tiers && !q.tiers.includes(r.tier ?? it.tier)) return false;
+  if (q.enchants && !q.enchants.includes(it.ench)) return false;
+  if (q.from >= 0 && r.from !== q.from) return false;
+  if (q.to >= 0 && r.to !== q.to) return false;
+  if (q.shop && ![it.shop, r.group, r.cat, r.mode, r.aspect].includes(q.shop)) return false;
+  if (q.fragment && r.fragment !== q.fragment) return false;
+  if (q.text && !`${r.name || ''} ${it.name} ${r.tag || ''}`.toLowerCase().includes(q.text)) return false;
+  // Selling straight to a buy order needs no daily sales; listing does.
+  if (q.minVol && r.how === 'order' && r.vol < q.minVol) return false;
+  return !(q.minRoi && r.profit / r.cost < q.minRoi);
+}
+
+function shape(game, p, r) {
+  const it = game.items[r.i];
+  const silver = (x) => (x === undefined ? undefined : Math.round(x * 100) / 100);
+  return {
+    key: r.key || `${it.id}-${r.q}`, id: it.id, name: r.name || it.name, tier: it.tier, ench: it.ench, q: r.q, maxQ: it.q, shop: it.shop,
+    from: r.where || (r.from >= 0 ? CITIES[r.from] : null), phrase: r.phrase, supply: r.supply, to: r.to >= 0 ? CITIES[r.to] : null, how: r.how, tag: r.tag || '', note: r.note || '',
+    cost: silver(r.cost), gross: silver(r.gross), price: silver(r.plan?.sale.relist ? r.gross : r.plan?.sale.price), net: silver(r.net), profit: silver(r.profit), roi: Math.round(r.roi * 1e4) / 1e4,
+    units: r.units, total: Math.round(r.total), age: r.age, vol: Number.isFinite(r.vol) ? Math.round(r.vol * 10) / 10 : null,
+    makes: r.makes, perFocus: silver(r.perFocus), focusCost: silver(r.focusCost), days: r.days, checked: r.checked ?? null, sellDown: r.sellDown,
+    buys: r.buys?.map((b) => ({ ...b, city: CITIES[b.city], name: game.items[game.byId.get(b.id)].name })),
+    spent: silver(r.spent), earned: silver(r.earned), lines: r.lines(r.actual).map((l) => ({ ...l, silver: silver(l.silver) })),
+  };
+}
