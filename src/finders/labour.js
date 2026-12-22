@@ -1,5 +1,5 @@
 // Handing full journals to labourers. One unit is one job, which takes 22 hours.
-import { pct, place, round } from '../pricing.js';
+import { pct, place, round, saleLine, taxLines } from '../pricing.js';
 
 export const maxAgeHours = 24;
 // A tier 8 labourer cannot live a tier above the journal, so tier 8 journals stop below the maximum.
@@ -41,12 +41,11 @@ export function find(p, { buy = 'now', sell = 'any', sellWhere = 'any', city = '
         i: full, q: 1, from: c, to: -1, how: sell, cost: b.cost, gross: net, net, profit, units: 1, total: profit, at, vol: b.vol,
         key: j.id, tag: `${pct(y)} yield`,
         lines: () => [
-          { text: `1 × ${game.items[full].name}, ${b.how === 'now' ? 'bought' : 'by buy order'} in ${place(c)}`, silver: -b.cost },
+          { text: `1 × ${game.items[full].name}, ${b.how === 'now' ? 'bought' : 'by buy order'} in ${place(c)}`, silver: -b.cost, ref: p.ref(b, full) },
           ...(j.silver ? [{ text: 'Silver from the labourer', silver: j.silver * y }] : []),
-          ...loot.map((x) => ({
-            text: `${round(x.n)} × ${game.items[x.i].name}, sold in ${place(x.out.city)}`, note: `${Math.round(x.out.net).toLocaleString('en-US')} each after fees`, silver: x.out.net * x.n,
-          })),
-          ...(back ? [{ text: `The empty journal, sold in ${place(back.city)}`, silver: back.net }] : []),
+          ...loot.map((x) => ({ ...saleLine(p, x.out, x.i, game.items[x.i].name, x.n), note: `${Math.round(x.out.price).toLocaleString('en-US')} each` })),
+          ...(back ? [saleLine(p, back, empty, game.items[empty].name)] : []),
+          ...taxLines(p, [...loot.map((x) => ({ how: x.out.how, silver: x.out.price * x.n })), ...(back ? [{ how: back.how, silver: back.price }] : [])]),
         ],
         note: 'If you fill the journal yourself, compare with selling it full instead.',
       };

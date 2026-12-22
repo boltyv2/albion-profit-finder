@@ -6,7 +6,7 @@ export const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, 'data');
 export const PORT = Number(process.env.PORT) || 8310;
 
 // Sent with every outside request. Deliberately generic: no names, no contact details.
-export const USER_AGENT = 'albion-profit-finder/1.0';
+export const USER_AGENT = 'albion-profit-finder/1.1';
 
 export const API_HOSTS = {
   europe: 'https://europe.albion-online-data.com',

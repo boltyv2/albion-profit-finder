@@ -95,11 +95,11 @@ export function find(p, {
         if (bonus.daily) parts.push(`${pct(bonus.daily)} today`);
         if (bonus.focus) parts.push(`${pct(bonus.focus)} focus`);
         return [
-          ...mats.map((x, j) => ({ text: buyText(x.b, game.items[x.m].name, x.n), silver: -paid[j] * x.n })),
+          ...mats.map((x, j) => ({ text: buyText(x.b, game.items[x.m].name, x.n), silver: -paid[j] * x.n, ref: p.ref(x.b, x.m) })),
           ...(back ? [{ text: `Materials returned, ${pct(rate)} on average`, note: parts.join(', '), silver: back }] : []),
           ...(silver ? [{ text: 'Silver fee', silver: -silver }] : []),
           { text: `Station fee ${spot.phrase}`, note: `At ${spot.fee} silver per 100 nutrition`, silver: -fee },
-          ...sellLines(p, out, it.name, made(rate), actual?.price),
+          ...sellLines(p, out, i, it.name, made(rate), actual?.price),
           ...(r.product ? [{ text: `Includes ${round(made(rate) - r.n)} extra on average`, note: parts.join(', '), silver: 0 }] : []),
         ];
       };

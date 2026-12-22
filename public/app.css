@@ -116,6 +116,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .town[aria-pressed="false"] .where { color: var(--ink-3); text-decoration: line-through; }
 .town[aria-pressed="false"] .flag { background: #56647d; }
 .count { color: var(--ink-3); margin-bottom: 6px; min-height: 20px; }
+.counts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 20px; }
 
 /* Results */
 table { width: 100%; border-collapse: collapse; }
@@ -161,6 +162,20 @@ a.item:hover .name { text-decoration: underline; }
 .age.mid::before { background: var(--warn); }
 .age.old::before { background: var(--bad); }
 
+/* Prices that can be changed with a double-click. The player's own are purple. */
+.price { cursor: pointer; }
+.price:hover, .price:hover > .num, .price:focus-visible { text-decoration: underline dotted; text-underline-offset: 4px; }
+.mine, .mine > .num, .ledger dd.mine { color: #dba6ff; }
+td small { display: block; color: var(--ink-3); font: 12px var(--text); white-space: nowrap; }
+.editor { position: fixed; z-index: 20; width: min(380px, calc(100vw - 16px)); background: var(--raised); border: 1px solid #56688c; border-top: 3px solid #d58bff; border-radius: 4px; box-shadow: 0 14px 40px #000a; padding: 12px 14px; }
+.editor .list { display: grid; gap: 9px; max-height: min(330px, 50vh); overflow-y: auto; }
+.editor label { display: grid; grid-template-columns: 1fr 124px; gap: 12px; align-items: center; }
+.editor small { display: block; color: var(--ink-3); font-size: 13px; }
+.editor .field { width: 100%; text-align: right; }
+.editor .field.wrong { border-color: var(--bad); outline: 2px solid var(--bad); }
+.editor .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 13px; }
+.editor .actions .plain { margin-right: auto; padding-left: 0; }
+
 /* Overview */
 .sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 0 44px; margin-top: 12px; }
 .section { padding: 16px 0 18px; border-top: 2px solid color-mix(in srgb, var(--accent) 65%, var(--bg)); }
@@ -201,6 +216,8 @@ a.item:hover .name { text-decoration: underline; }
 .itemhead { display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: center; margin: 22px 0 16px; }
 .itemhead img { width: 64px; height: 64px; }
 .itemhead .grow { flex: 1; min-width: 220px; }
+.itemhead .check { display: flex; align-items: center; gap: 7px; }
+.apart { margin-top: 30px; }
 .best { background: color-mix(in srgb, var(--good) 20%, var(--bg)); color: var(--good); font-weight: 600; }
 .chart { margin-top: 30px; max-width: 900px; position: relative; }
 .chart svg { display: block; width: 100%; height: auto; }

@@ -40,6 +40,7 @@ async function api(res, url) {
   if (name === 'traded') return send(res, 200, await service.traded());
   if (name === 'specs') return send(res, 200, service.specs());
   if (name === 'hideouts') return send(res, 200, service.hideouts());
+  if (name === 'own') return send(res, 200, service.ownPrices());
   if (name === 'item') {
     const item = service.item(arg);
     return item ? send(res, 200, item) : send(res, 404, { error: 'No such item' });
@@ -63,14 +64,20 @@ async function post(req, res, url) {
     service.refresh();
     return send(res, 200, service.state());
   }
+  let input;
+  try {
+    input = JSON.parse(body);
+  } catch {
+    return send(res, 400, { error: 'Not valid JSON' });
+  }
   if (url.pathname === '/api/settings') {
-    let input;
-    try {
-      input = JSON.parse(body);
-    } catch {
-      return send(res, 400, { error: 'Not valid JSON' });
-    }
     await service.setSettings(input);
+    return send(res, 200, service.state());
+  }
+  if (url.pathname === '/api/prices' || url.pathname === '/api/prices/clear') {
+    if (!service.game || !service.market) return send(res, 503, { error: 'Still starting' });
+    if (url.pathname.endsWith('/clear')) await service.clearPrices();
+    else if (!await service.setPrices(input?.prices)) return send(res, 400, { error: 'That is not a price' });
     return send(res, 200, service.state());
   }
   return send(res, 404, { error: 'Not found' });

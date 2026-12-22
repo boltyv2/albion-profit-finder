@@ -1,13 +1,14 @@
-import { ageEl, get, h, level, pic, QUALITY, seg, silver, small, stop } from './dom.js';
+import { ageEl, get, h, level, pic, post, QUALITY, seg, silver, small, stop } from './dom.js';
+import { editable, what } from './edit.js';
 import { PAGES } from './views.js';
 
 export async function prices(main, id, app) {
   const body = h('div');
-  main.replaceChildren(h('h1', {}, pic(PAGES.prices.icon), 'Item prices'), h('p', { class: 'intro' }, 'Every city side by side, with the last 30 days of sales. Add a level to narrow it down, such as “broadsword 6.1”.'), searchBox(), body);
+  main.replaceChildren(h('h1', {}, pic(PAGES.prices.icon), 'Item prices'), h('p', { class: 'intro' }, 'Every city side by side, with the last 30 days of sales. Add a level to narrow it down, such as “broadsword 6.1”. Double-click a price to use your own on every page.'), searchBox(), body);
   if (!app.state.ready) { body.replaceChildren(h('p', { class: 'intro' }, 'Prices are on their way.')); return; }
   try {
-    if (id) await one(body, id);
-    else await traded(body);
+    if (id) await one(body, id, app);
+    else await front(body, app);
   } catch (err) {
     body.replaceChildren(h('p', { class: 'notice' }, err.message));
   }
@@ -43,19 +44,59 @@ function searchBox() {
   return h('div', { class: 'search' }, input, hits);
 }
 
+/** The page without an item: the player's own prices, and what is traded most. */
+async function front(body, app) {
+  const mine = h('div');
+  const top = h('div');
+  body.replaceChildren(mine, top);
+  await Promise.all([ownPrices(mine, app), traded(top)]);
+}
+
+async function ownPrices(box, app) {
+  const rows = await get('/api/own');
+  if (!rows.length) { box.replaceChildren(); return; }
+  const saved = (state) => { app.state = state; return ownPrices(box, app); };
+  const remove = async (body, path = '/api/prices') => saved(await post(path, body));
+  let sure = false;
+  const all = h('button', {
+    class: 'btn', type: 'button', onclick: () => {
+      if (sure) { remove({}, '/api/prices/clear'); return; }
+      sure = true;
+      all.textContent = `Click again to remove all ${silver(rows.length)}`;
+    },
+  }, 'Remove all');
+  box.replaceChildren(h('div', { class: 'itemhead' }, h('div', { class: 'grow' }, h('h2', {}, 'Your own prices'), h('p', { class: 'intro' }, 'Used on every page instead of the market price, until you remove them.')), all),
+    h('table', {}, h('thead', {}, h('tr', {}, ['Item', 'Price', 'Yours', 'Market now', 'Set', ''].map((t, k) => h('th', { scope: 'col', class: k === 1 ? 'left' : null }, t)))),
+      h('tbody', {}, rows.map((x) => h('tr', {},
+        h('td', {}, h('a', { class: 'item', href: `#prices/${encodeURIComponent(x.id)}` }, pic(x.id, x.q), h('span', { class: 'name' }, x.name), h('span', { class: 'sub' }, level(x.tier, x.ench)))),
+        h('td', { class: 'left' }, what(x)),
+        editable(h('td', { class: 'num' }, silver(x.price)), [x], saved, { focus: true }),
+        h('td', { class: 'num' }, x.market ? silver(x.market) : h('span', { class: 'dim' }, 'none')),
+        h('td', {}, ageEl(Math.max(0, Math.floor((Date.now() - x.at) / 60_000)))),
+        h('td', {}, h('button', { class: 'btn plain', type: 'button', 'aria-label': `Remove your price for ${x.name}`, onclick: () => remove({ prices: [{ ...x, price: null }] }) }, 'Remove')))))));
+}
+
 async function traded(body) {
   const rows = await get('/api/traded');
   if (!rows[0]?.silver) { body.replaceChildren(h('p', { class: 'intro' }, 'Sales history is still loading.')); return; }
-  body.replaceChildren(h('h2', {}, 'Most silver changing hands'), h('p', { class: 'intro' }, 'Average per day over the last week, all cities together.'),
+  body.replaceChildren(h('h2', { class: 'apart' }, 'Most silver changing hands'), h('p', { class: 'intro' }, 'Average per day over the last week, all cities together.'),
     h('table', {}, h('thead', {}, h('tr', {}, ['Item', 'Sold a day', 'Average price', 'Silver a day'].map((t) => h('th', { scope: 'col' }, t)))),
-      h('tbody', {}, rows.map((r) => h('tr', {},
+      h('tbody', {}, rows.map((r) => h('tr', { ondblclick: () => { location.hash = `prices/${encodeURIComponent(r.id)}`; } },
         h('td', {}, h('a', { class: 'item', href: `#prices/${encodeURIComponent(r.id)}` }, pic(r.id), h('span', { class: 'name' }, r.name), h('span', { class: 'sub' }, level(r.tier, r.ench)))),
         h('td', { class: 'num' }, silver(r.sold)), h('td', { class: 'num' }, silver(r.price)), h('td', { class: 'num good' }, silver(r.silver)))))));
 }
 
-async function one(body, id) {
-  const it = await get(`/api/item/${encodeURIComponent(id)}`);
-  let q = it.cells.find((c) => c.q === 1) ? 1 : it.cells[0]?.q || 1;
+async function one(body, id, app) {
+  let it = await get(`/api/item/${encodeURIComponent(id)}`);
+  const known = (c) => c.ask || c.bid || c.avg;
+  let q = it.cells.find((c) => c.q === 1 && known(c)) ? 1 : it.cells.find(known)?.q || 1;
+  let taxed = app.filters.prices?.tax !== false;
+  const tax = () => app.state.taxes;
+  const saved = async (state) => { app.state = state; it = await get(`/api/item/${encodeURIComponent(id)}`); draw({ chart: false }); };
+  /** One price, with what is left after taxes under it. */
+  const price = (c, side, best, after) => editable(h('td', { class: `num ${best ? 'best' : ''}` }, c[side] ? silver(c[side]) : h('span', { class: 'dim' }, 'none'),
+    c[side] && after && taxed ? h('small', {}, `${silver(c[side] * after)} after tax`) : null),
+  [{ side, id, name: it.name, graded: it.maxQ > 1, city: c.city, q: c.q, price: c[side], own: c.own.includes(side) ? [side] : [] }], saved, { focus: true });
   const table = h('div');
   const chart = h('div', { class: 'chart' });
   const showCity = async (city) => {
@@ -69,28 +110,30 @@ async function one(body, id) {
       if (chart.dataset.want === mine) chart.replaceChildren(h('h2', {}, `30 days in ${city}`), h('p', { class: 'dim' }, err.message));
     }
   };
-  const draw = () => {
+  const npc = () => (it.npc ? editable(h('span', {}, `${silver(it.npc)} from the merchant`), [{ side: 'npc', id, name: it.name, graded: false, city: '', q: 1, price: it.npc, own: it.npcOwn ? ['npc'] : [] }], saved, { focus: true }) : null);
+  const about = h('p', { class: 'dim' });
+  const draw = ({ chart: again = true } = {}) => {
     const cells = it.cells.filter((c) => c.q === q);
-    if (!cells.length) {
-      table.replaceChildren(h('p', { class: 'intro' }, 'No prices are known for this. Someone running the Albion Online Data client has to open it in the market first.'));
-      chart.replaceChildren();
-      return;
-    }
+    about.replaceChildren('Tier ', level(it.tier, it.ench), `, ${small(it.weight)} kg`, ...(it.npc ? [', ', npc()] : []));
     const low = Math.min(...cells.filter((c) => c.ask && c.city !== 'Black Market').map((c) => c.ask));
     const high = Math.max(...cells.map((c) => c.bid || 0));
-    table.replaceChildren(h('table', {},
+    table.replaceChildren(cells.some(known) ? '' : h('p', { class: 'intro' }, 'No prices are known for this. Someone running the Albion Online Data client has to open it in the market first, or you can double-click and type them in.'), h('table', {},
       h('thead', {}, h('tr', {}, ['City', 'Lowest listing', 'Seen', 'Highest buy order', 'Seen', 'Usual price', 'Sold a day', ''].map((t) => h('th', { scope: 'col' }, t)))),
       h('tbody', {}, cells.map((c) => h('tr', {}, h('td', {}, stop(c.city)),
-        h('td', { class: `num ${c.ask === low ? 'best' : ''}` }, c.ask ? silver(c.ask) : ''), h('td', {}, c.ask ? ageEl(c.askAge) : ''),
-        h('td', { class: `num ${c.bid && c.bid === high ? 'best' : ''}` }, c.bid ? silver(c.bid) : ''), h('td', {}, c.bid ? ageEl(c.bidAge) : ''),
-        h('td', { class: 'num' }, c.avg ? silver(c.avg) : ''), h('td', { class: 'num' }, c.vol ? small(c.vol) : ''),
+        price(c, 'ask', c.ask && c.ask === low, 1 - tax().sale - tax().setup), h('td', {}, seen(c, 'ask')),
+        price(c, 'bid', c.bid && c.bid === high, 1 - tax().sale), h('td', {}, seen(c, 'bid')),
+        price(c, 'avg'), h('td', { class: 'num' }, c.vol ? small(c.vol) : ''),
         h('td', {}, c.vol ? h('button', { class: 'btn plain', type: 'button', onclick: () => showCity(c.city) }, 'Show 30 days') : ''))))));
+    if (!again) return;
     const busiest = [...cells].sort((a, b) => b.vol - a.vol)[0];
-    if (busiest.vol) showCity(busiest.city);
+    if (busiest?.vol) showCity(busiest.city);
     else chart.replaceChildren();
   };
   body.replaceChildren(
-    h('div', { class: 'itemhead' }, pic(id), h('div', { class: 'grow' }, h('h2', {}, it.name), h('p', { class: 'dim' }, 'Tier ', level(it.tier, it.ench), `, ${small(it.weight)} kg${it.npc ? `, ${silver(it.npc)} from the merchant` : ''}`)),
+    h('div', { class: 'itemhead' }, pic(id), h('div', { class: 'grow' }, h('h2', {}, it.name), about),
+      h('label', { class: 'check' }, h('input', {
+        type: 'checkbox', checked: taxed, onchange: (e) => { taxed = e.target.checked; app.filters.prices = { tax: taxed }; app.keepFilters(); draw({ chart: false }); },
+      }), app.taxLabel()),
       it.siblings.length > 1 ? h('div', { class: 'seg', role: 'group', 'aria-label': 'Enchantment' }, it.siblings.map((s) => h('button', {
         type: 'button', class: `e${/@(\d)$/.exec(s)?.[1] || 0}`, 'aria-pressed': String(s === id), onclick: () => { location.hash = `prices/${encodeURIComponent(s)}`; },
       }, `.${/@(\d)$/.exec(s)?.[1] || 0}`))) : null,
@@ -98,6 +141,8 @@ async function one(body, id) {
     table, chart);
   draw();
 }
+
+const seen = (c, side) => (c.own.includes(side) ? h('span', { class: 'mine' }, 'yours') : c[side] ? ageEl(c[`${side}Age`]) : '');
 
 const W = 900;
 const LEFT = 78;

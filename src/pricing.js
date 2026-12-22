@@ -1,7 +1,7 @@
 // The price rules every finder shares: what something costs to buy, what is left after
 // selling it, and how much of it one player can move.
 import { BLACK_MARKET, CITIES, cityIndex } from './config.js';
-import { minutes } from './market.js';
+import { ALWAYS, minutes } from './market.js';
 
 export const QUALITY = ['', 'Normal', 'Good', 'Outstanding', 'Excellent', 'Masterpiece'];
 export const GEAR = new Set(['weapon', 'equipmentitem', 'transformationweapon']);
@@ -25,7 +25,7 @@ export function indexGame(game) {
 }
 
 export class Pricing {
-  constructor(game, market, settings, { maxAgeHours = 24, now = Date.now() } = {}) {
+  constructor(game, market, settings, { maxAgeHours = 24, now = Date.now(), taxed = true } = {}) {
     this.game = game;
     this.m = market;
     this.s = settings;
@@ -33,8 +33,11 @@ export class Pricing {
     this.now = minutes(now);
     this.maxAge = maxAgeHours * 60;
     const c = game.constants;
-    this.tax = settings.premium ? c.salesTax / 2 : c.salesTax;
-    this.setup = c.setupFee;
+    // Someone who does not sell on the marketplace pays no taxes on the sale. A buy order always has its setup fee.
+    this.taxed = taxed;
+    this.tax = taxed ? salesTax(c, settings) : 0;
+    this.setup = taxed ? c.setupFee : 0;
+    this.buySetup = c.setupFee;
     this.cities = settings.cities.map(cityIndex);
     this.memo = new Map();
   }
@@ -43,8 +46,24 @@ export class Pricing {
     return at > 0 && this.now - at <= this.maxAge;
   }
 
+  /** The player's own price, when there is one. */
+  mine(side, s) {
+    return this.m.own?.[side].get(s);
+  }
+
+  /** Which price a line in a calculation stands for, so the page can offer to change it. `x` comes from buy or sells. */
+  ref({ side, city, q = 1, price }, i) {
+    const s = side === 'npc' ? this.m.slot(i, 0, 1) : this.m.slot(i, city, q);
+    const has = (k) => this.mine(k, s) !== undefined;
+    // The price of an own order follows from the market prices around it, unless it was typed in itself.
+    const from = { list: ['ask', 'avg'], place: ['bid', 'avg'] }[side];
+    const own = has(side) ? [side] : (from || []).filter(has);
+    return { i, side, city: side === 'npc' ? null : city, q, price, own };
+  }
+
   /** A typical sale price over the last week, or 0 when too few were sold to trust it. */
   typical(s) {
+    if (this.mine('avg', s)) return this.m.avg[s];
     return this.m.vol[s] * 7 >= MIN_SOLD_PER_WEEK ? this.m.avg[s] : 0;
   }
 
@@ -55,21 +74,22 @@ export class Pricing {
     const { m } = this;
     const s = m.slot(i, city, q);
     let out = null;
-    if (this.fresh(m.askAt[s])) out = { city, how: 'now', price: m.ask[s], cost: m.ask[s], at: m.askAt[s], vol: m.vol[s] };
+    if (this.fresh(m.askAt[s])) out = { city, q, side: 'ask', how: 'now', price: m.ask[s], cost: m.ask[s], at: m.askAt[s], vol: m.vol[s] };
     if (how === 'order') {
       const usual = this.typical(s);
       const top = this.fresh(m.bidAt[s]) ? m.bid[s] : 0;
       // Without a buy order to compare with there is no telling what it takes to be filled.
-      if (usual && top) {
-        const price = Math.round(Math.max(top + 1, usual * 0.7));
-        const cost = price * (1 + this.setup);
-        if (!out || cost < out.cost) out = { city, how: 'order', price, cost, at: m.bidAt[s], vol: m.vol[s] };
+      const own = this.mine('place', s);
+      if (own || (usual && top)) {
+        const price = own || Math.round(Math.max(top + 1, usual * 0.7));
+        const cost = price * (1 + this.buySetup);
+        if (!out || cost < out.cost) out = { city, q, side: 'place', how: 'order', price, cost, at: own ? ALWAYS : m.bidAt[s], vol: m.vol[s] };
       }
     }
     const npc = this.game.npc[this.game.items[i].id];
     if (npc && city !== BLACK_MARKET) {
-      const price = Math.round(npc * this.s.silverFactor);
-      if (!out || price < out.cost) out = { city, how: 'npc', price, cost: price, at: this.now, vol: Infinity };
+      const price = this.mine('npc', m.slot(i, 0, 1)) || Math.round(npc * this.s.silverFactor);
+      if (!out || price < out.cost) out = { city, q, side: 'npc', how: 'npc', price, cost: price, at: this.now, vol: Infinity };
     }
     this.memo.set(key, out);
     return out;
@@ -95,7 +115,7 @@ export class Pricing {
     for (let k = city === BLACK_MARKET ? 1 : q; k <= q; k++) {
       const s = m.slot(i, city, k);
       if (this.fresh(m.bidAt[s]) && (!best || m.bid[s] > best.price)) {
-        best = { city, how: 'now', price: m.bid[s], net: saleNet(m.bid[s], { tax: this.tax }), at: m.bidAt[s], vol: m.vol[s], q: k };
+        best = { city, side: 'bid', how: 'now', price: m.bid[s], net: saleNet(m.bid[s], { tax: this.tax }), at: m.bidAt[s], vol: m.vol[s], q: k };
       }
     }
     return best;
@@ -105,12 +125,13 @@ export class Pricing {
   sellOrder(i, city, q = 1) {
     const { m } = this;
     const s = m.slot(i, city, q);
+    const own = this.mine('list', s);
     const usual = this.typical(s);
-    if (!usual) return null;
+    if (!usual && !own) return null;
     const listed = this.fresh(m.askAt[s]) ? m.ask[s] : 0;
-    const price = Math.floor(listed ? Math.min(listed - 1, usual) : usual);
+    const price = own || Math.floor(listed ? Math.min(listed - 1, usual) : usual);
     if (price < 1) return null;
-    return { city, how: 'order', price, net: saleNet(price, { tax: this.tax, setup: this.setup }), at: listed ? m.askAt[s] : this.now, vol: m.vol[s], q };
+    return { city, side: 'list', how: 'order', price, net: saleNet(price, { tax: this.tax, setup: this.setup }), at: own ? ALWAYS : listed ? m.askAt[s] : this.now, vol: m.vol[s], q, own: !!own };
   }
 
   /** Every way to sell an item, best first. */
@@ -173,6 +194,7 @@ export class Pricing {
   }
 }
 
+export const salesTax = (constants, settings) => (settings.premium ? constants.salesTax / 2 : constants.salesTax);
 export const place = (c) => CITIES[c];
 
 /** Wording shared by the ledgers. */
@@ -181,14 +203,25 @@ export const buyText = (b, name, n) => `${n === undefined ? '' : `${round(n)} ×
 }[b.how]} in ${place(b.city)}`;
 export const round = (n) => Number(n.toFixed(n < 10 ? 2 : 1));
 
-/** Ledger lines for selling: the price, then each fee on its own line. `price` is the average reached, when known. */
-export function sellLines(p, sell, name, n = 1, price = sell.price) {
-  const gross = price * n;
-  const where = place(sell.city);
-  const lines = [{
-    text: `${round(n)} × ${name}, ${sell.how === 'now' ? `to buy orders in ${where}` : `by sell order in ${where}`}`, silver: gross,
-  }, { text: `Sales tax ${pct(p.tax)}`, silver: -gross * p.tax }];
-  if (sell.how === 'order') lines.push({ text: `Setup fee ${pct(p.setup)}`, silver: -gross * p.setup });
-  return lines;
+/** One ledger line for a sale, before taxes. `price` is the average reached, when known. */
+export const saleLine = (p, sell, i, name, n = 1, price = sell.price) => ({
+  text: `${round(n)} × ${name}, ${sell.how === 'now' ? 'to buy orders' : 'by sell order'} in ${place(sell.city)}`, silver: price * n, ref: p.ref(sell, i),
+});
+
+/** The market taxes on some sales: sales tax on all of them, the setup fee on those that were listed. */
+export function taxLines(p, sales) {
+  if (!p.taxed) return [{ text: 'Market taxes are not counted', silver: 0 }];
+  const sum = (some) => some.reduce((s, x) => s + x.silver, 0);
+  const listed = sum(sales.filter((x) => x.how === 'order'));
+  return [
+    { text: `Sales tax ${pct(p.tax)}`, silver: -sum(sales) * p.tax },
+    ...(listed ? [{ text: `Setup fee ${pct(p.setup)}`, silver: -listed * p.setup }] : []),
+  ];
+}
+
+/** Ledger lines for selling one kind of item: the price, then each fee on its own line. */
+export function sellLines(p, sell, i, name, n = 1, price = sell.price) {
+  const line = saleLine(p, sell, i, name, n, price);
+  return [line, ...taxLines(p, [{ how: sell.how, silver: line.silver }])];
 }
 export const pct = (x) => `${Number((x * 100).toFixed(1))}%`;

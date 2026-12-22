@@ -72,7 +72,8 @@ export function fill({ needs, fixed = 0, bids = null, made = 1, net = 0, keep = 
     if (!relist) return k * net;
     let seen = 0;
     const next = needs[0].levels.find((l) => (seen += l.amount) > k);
-    return k * Math.min(relist, next ? next.price - 1 : relist) * keep;
+    // Behind a price the player typed in there is no telling what the next listing asks.
+    return k * Math.min(relist, next && !next.own ? next.price - 1 : relist) * keep;
   };
   if (Number.isFinite(budget)) {
     let lo = 0;
@@ -127,17 +128,26 @@ export function check(p, books, row) {
   const { needs, fixed, sale, cap } = row.plan;
   const { m } = p;
   const at = (id, city, q, times) => times[m.slot(m.index.get(id), city, q)];
-  const sides = needs.map((x) => ({ ...x, levels: books.side(x.id, x.city, x.q, 'sell', at(x.id, x.city, x.q, m.askAt)) }));
+  // The book cannot say how many there are at a price the player typed in, so that side sets no limit.
+  // Without a limit on what buyers take, the daily sales decide, as they did when the row was planned.
+  let ownBid = false;
+  const side = (id, city, q, which) => {
+    const mine = p.mine(which === 'sell' ? 'ask' : 'bid', m.slot(m.index.get(id), city, q));
+    if (!mine) return books.side(id, city, q, which, at(id, city, q, which === 'sell' ? m.askAt : m.bidAt));
+    if (which === 'buy') ownBid = true;
+    return [{ price: mine, amount: Infinity, quality: q, own: true }];
+  };
+  const sides = needs.map((x) => ({ ...x, levels: side(x.id, x.city, x.q, 'sell') }));
   let bids = null;
   if (sale.how === 'now') {
     bids = [];
-    for (let q = sale.city === BLACK_MARKET ? 1 : sale.q; q <= sale.q; q++) bids.push(...books.side(sale.id, sale.city, q, 'buy', at(sale.id, sale.city, q, m.bidAt)));
+    for (let q = sale.city === BLACK_MARKET ? 1 : sale.q; q <= sale.q; q++) bids.push(...side(sale.id, sale.city, q, 'buy'));
     bids.sort((a, b) => b.price - a.price);
   }
   if (sides.some((s) => !s.levels.length) || (bids && !bids.length)) return { ...row, checked: false };
   const r = fill({
     needs: sides, fixed, bids, made: sale.n, net: sale.net, keep: 1 - p.tax - (bids ? 0 : p.setup), relist: sale.relist ? sale.price : null,
-    budget: p.s.budget, cap, always: row.always,
+    budget: p.s.budget, cap: ownBid ? Math.min(cap, row.units) : cap, always: row.always,
   });
   if (!r.units && row.always) {
     return { ...row, checked: true, units: 0, total: Math.min(0, row.profit), note: 'You can\'t buy enough for even one right now. Too few are for sale, or they cost more than the silver you have to spend.' };
@@ -148,7 +158,7 @@ export function check(p, books, row) {
     gross: bids || sale.relist ? r.earned / r.units / (1 - p.tax - (bids ? 0 : p.setup)) : row.gross, spent: r.spent, earned: r.earned,
     buys: sides.map((s) => {
       const amount = r.units * s.n + (s.first || 0);
-      return { id: s.id, city: s.city, amount: Math.ceil(amount - 1e-9), top: reach(s.levels, amount) };
+      return { id: s.id, city: s.city, q: s.q, amount: Math.ceil(amount - 1e-9), top: reach(s.levels, amount) };
     }),
     sellDown: bids ? reach(bids, r.units * sale.n) : null,
     // Average prices over the whole lot, for the ledger.

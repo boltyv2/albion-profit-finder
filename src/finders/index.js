@@ -40,13 +40,14 @@ export function readQuery(view, q) {
   if (q.focus === '1') options.focus = true;
   if (q.enchant === '0') options.enchant = false;
   if (q.losing === '1') options.losing = true;
+  if (q.tax === '0') options.tax = false;
   const n = (k, fallback) => (q[k] !== undefined && q[k] !== '' && Number.isFinite(Number(q[k])) ? Number(q[k]) : fallback);
   const list = (k) => (q[k] ? String(q[k]).split(',').map(Number).filter(Number.isInteger) : null);
   return {
     options,
     maxAgeHours: Math.min(168, Math.max(0.25, n('age', VIEWS[view].finder.maxAgeHours))),
     tiers: list('tiers'), enchants: list('ench'), text: String(q.text || '').trim().toLowerCase().slice(0, 60),
-    from: CITIES.indexOf(q.from), to: CITIES.indexOf(q.to), shop: String(q.shop || ''), fragment: String(q.fragment || ''),
+    from: CITIES.indexOf(q.from), to: CITIES.indexOf(q.to), shop: String(q.shop || ''), fragment: String(q.fragment || ''), key: String(q.key || ''),
     minVol: n('vol', VIEWS[view].minVol), minRoi: n('roi', 0) / 100, sort: SORTS[q.sort] ? q.sort : 'total',
     limit: Math.min(300, Math.max(1, n('limit', 100))),
   };
@@ -56,8 +57,8 @@ export function readQuery(view, q) {
 export async function run(view, query, { game, market, settings, books, now }) {
   const q = readQuery(view, query);
   const v = VIEWS[view];
-  const p = new Pricing(game, market, settings, { maxAgeHours: q.maxAgeHours, now });
-  let rows = v.finder.find(p, q.options).filter((r) => keep(game, r, q));
+  const p = new Pricing(game, market, settings, { maxAgeHours: q.maxAgeHours, now, taxed: q.options.tax !== false });
+  let rows = v.finder.find(p, q.options).filter((r) => (!q.key || keyOf(game, r) === q.key) && keep(game, r, q));
   for (const r of rows) r.roi = r.cost > 0 ? r.profit / r.cost : 0;
   for (const r of rows) r.age = p.age(r.at);
   const by = (a, b) => SORTS[q.sort](b) - SORTS[q.sort](a) || b.total - a.total;
@@ -71,6 +72,7 @@ export async function run(view, query, { game, market, settings, books, now }) {
       await books.load(settings.server, ids);
       rows = top.map((r) => checkPlaces(p, books, r)).filter(Boolean);
       for (const r of rows) r.roi = r.cost > 0 ? r.profit / r.cost : 0;
+      for (const r of rows) r.age = p.age(r.at); // It may have moved to another city, with prices of another age.
       rows = rows.filter((r) => r.always || r.roi >= q.minRoi);
       rows.sort(by);
       if (found <= top.length) found = rows.length;
@@ -83,6 +85,8 @@ export async function run(view, query, { game, market, settings, books, now }) {
   rows = rows.map((r) => shape(game, p, r)).filter((r) => !seen.has(r.key) && seen.add(r.key));
   return { found, error, rows: rows.slice(0, q.limit) };
 }
+
+const keyOf = (game, r) => r.key || `${game.items[r.i].id}-${r.q}`;
 
 function keep(game, r, q) {
   const it = game.items[r.i];
@@ -101,13 +105,15 @@ function keep(game, r, q) {
 function shape(game, p, r) {
   const it = game.items[r.i];
   const silver = (x) => (x === undefined ? undefined : Math.round(x * 100) / 100);
+  const ref = ({ i, city, ...x }) => ({ ...x, id: game.items[i].id, name: game.items[i].name, graded: game.items[i].q > 1, city: city === null ? '' : CITIES[city] });
+  const listing = (b) => { const i = game.byId.get(b.id); return ref(p.ref({ side: 'ask', city: b.city, q: b.q, price: p.m.ask[p.m.slot(i, b.city, b.q)] }, i)); };
   return {
-    key: r.key || `${it.id}-${r.q}`, id: it.id, name: r.name || it.name, tier: it.tier, ench: it.ench, q: r.q, maxQ: it.q, shop: it.shop,
+    key: keyOf(game, r), id: it.id, name: r.name || it.name, tier: it.tier, ench: it.ench, q: r.q, maxQ: it.q, shop: it.shop,
     from: r.where || (r.from >= 0 ? CITIES[r.from] : null), phrase: r.phrase, supply: r.supply, to: r.to >= 0 ? CITIES[r.to] : null, how: r.how, tag: r.tag || '', note: r.note || '',
     cost: silver(r.cost), gross: silver(r.gross), price: silver(r.plan?.sale.relist ? r.gross : r.plan?.sale.price), net: silver(r.net), profit: silver(r.profit), roi: Math.round(r.roi * 1e4) / 1e4,
     units: r.units, total: Math.round(r.total), age: r.age, vol: Number.isFinite(r.vol) ? Math.round(r.vol * 10) / 10 : null,
     makes: r.makes, perFocus: silver(r.perFocus), focusCost: silver(r.focusCost), days: r.days, checked: r.checked ?? null, sellDown: r.sellDown,
-    buys: r.buys?.map((b) => ({ ...b, city: CITIES[b.city], name: game.items[game.byId.get(b.id)].name })),
-    spent: silver(r.spent), earned: silver(r.earned), lines: r.lines(r.actual).map((l) => ({ ...l, silver: silver(l.silver) })),
+    buys: r.buys?.map((b) => ({ ...b, city: CITIES[b.city], name: game.items[game.byId.get(b.id)].name, ref: listing(b) })),
+    spent: silver(r.spent), earned: silver(r.earned), lines: r.lines(r.actual).map((l) => ({ ...l, silver: silver(l.silver), ref: l.ref && ref(l.ref) })),
   };
 }

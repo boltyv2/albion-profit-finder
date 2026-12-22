@@ -4,10 +4,11 @@ import { chunkIds, waitTime } from '../src/api.js';
 import { CITIES } from '../src/config.js';
 import { Books, check, checkPlaces, fill, walk } from '../src/depth.js';
 import * as flips from '../src/finders/flips.js';
+import { run } from '../src/finders/index.js';
 import * as meld from '../src/finders/meld.js';
 import { readFestivities } from '../src/market.js';
 import { clean, DEFAULTS } from '../src/settings.js';
-import { game, market, near, NOW, pricing } from './helpers.mjs';
+import { game, market, near, NOW, pricing, settings } from './helpers.mjs';
 
 const L = (price, amount) => ({ price, amount });
 
@@ -113,6 +114,20 @@ test('melding goes to the next city when the cheapest has too few fragments', ()
   const none = result(side('Bridgewatch', 100, 49), side('Caerleon', 110, 49));
   assert.deepEqual([none.units, none.total], [0, 0]);
   assert.match(none.note, /can't buy enough/);
+});
+
+test('a meld that moved to another city shows the age of the prices there', async () => {
+  const m = market();
+  const { pool } = game.melds.find((x) => x.material === 'T4_RELIC' && x.aspect === 'Mage');
+  m.set('T4_RELIC', 'Bridgewatch', { ask: 100, askAge: 5, now: NOW });
+  m.set('T4_RELIC', 'Caerleon', { ask: 110, askAge: 90, now: NOW });
+  for (const [id] of pool) m.set(id, 'Caerleon', { avg: 10_000, vol: 100, now: NOW });
+  const books = new Books();
+  books.load = async () => {};
+  const side = (city, price, amount, age) => ({ item_id: 'T4_RELIC', city, quality: 1, buy: [], sell: [{ price, amount, updated_at: new Date(NOW - age * 60_000).toISOString().slice(0, 19) }] });
+  books.byId.set('T4_RELIC', { at: 0, rows: [side('Bridgewatch', 100, 10, 5), side('Caerleon', 110, 500, 90)] });
+  const { rows } = await run('meld', { shop: 'Mage' }, { game, market: m, settings: settings(), books, now: NOW });
+  assert.deepEqual([rows[0].from, rows[0].age], ['Caerleon', 90]);
 });
 
 test('the request limiter stays under both of the API limits', () => {

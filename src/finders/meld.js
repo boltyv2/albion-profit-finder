@@ -1,6 +1,6 @@
 // Melding fragments into a random artefact, for every choice at the Artifact Foundry: tier, fragment and class.
 // The profit is an average over many melds.
-import { pct, place, round } from '../pricing.js';
+import { pct, place, round, taxLines } from '../pricing.js';
 
 export const maxAgeHours = 24;
 
@@ -69,12 +69,13 @@ export function find(p, { buy = 'now', sell = 'order', sellWhere = 'any', city =
         aspect: meld.aspect, fragment, tier: meld.tier, key: `${meld.material}-${meld.aspect}`,
         note: known < pool.length ? `${pool.length - known} of ${pool.length} artefacts have no known price and count as zero.` : '',
         lines: (actual) => [
-          { text: `${meld.count} × ${game.items[mat].name}, ${b.how === 'now' ? 'bought' : 'by buy order'} in ${place(c)}`, silver: -(actual?.paid[0] ?? b.cost) * meld.count },
+          { text: `${meld.count} × ${game.items[mat].name}, ${b.how === 'now' ? 'bought' : 'by buy order'} in ${place(c)}`, silver: -(actual?.paid[0] ?? b.cost) * meld.count, ref: p.ref(b, mat) },
           ...pool.sort((x, y) => (y.out?.net || 0) - (x.out?.net || 0)).map((x) => ({
             text: `${pct(x.chance)} chance of ${game.items[x.i].name}`,
-            note: x.out ? `Leaves ${Math.round(x.out.net).toLocaleString('en-US')} in ${place(x.out.city)}` : 'No known price',
-            silver: x.out ? x.out.net * x.chance : 0,
+            note: x.out ? `Sells for ${Math.round(x.out.price).toLocaleString('en-US')} in ${place(x.out.city)}` : 'No known price',
+            silver: x.out ? x.out.price * x.chance : 0, ref: x.out ? p.ref(x.out, x.i) : undefined,
           })),
+          ...taxLines(p, pool.filter((x) => x.out).map((x) => ({ how: x.out.how, silver: x.out.price * x.chance }))),
           { text: `${pct(pays)} of melds give an artefact worth more than the fragments`, silver: 0 },
           ...(vol ? [{ text: `About ${round(vol)} of these artefacts sell a day`, silver: 0 }] : []),
         ],

@@ -1,5 +1,5 @@
 // Crops, herbs and animals on an island. One unit is one full plot for one cycle.
-import { place, buyText, round, sellLines } from '../pricing.js';
+import { place, buyText, saleLine, taxLines } from '../pricing.js';
 
 export const maxAgeHours = 24;
 const HOUR = 3600;
@@ -66,15 +66,18 @@ export function find(p, { focus = false, buy = 'now', sell = 'any', sellWhere = 
         i: out, q: 1, from: c, to: sold.city, how: sold.how, cost, gross: sold.price * x.made, net, profit, units: 1, total: perDay, perDay, days: x.days,
         at: Math.min(seed?.at ?? p.now, sold.at, feed?.b.at ?? p.now), vol: sold.vol, makes: x.made, focusCost, mode: f.mode, key: `${f.id}-${f.mode}`,
         herb: !!f.herb, back: x.back, tag: { plant: 'Grow', raise: 'Raise', keep: 'Keep' }[f.mode],
-        lines: () => [
+        lines: () => {
+          const sales = [saleLine(p, sold, out, game.items[out].name, x.made)];
+          if (spareSell) sales.push(saleLine(p, spareSell, young, `spare ${game.items[young].name}`, spare));
+          return [
           ...(seed && lost ? [{
             text: buyText(seed, game.items[young].name, lost),
-            note: `${Math.round(x.back * 100)}% of the ${f.plots} you start with come back`, silver: -lost * seed.cost,
+            note: `${Math.round(x.back * 100)}% of the ${f.plots} you start with come back`, silver: -lost * seed.cost, ref: p.ref(seed, young),
           }] : []),
-          ...(feed ? [{ text: buyText(feed.b, `${game.items[feed.i].name} as feed`, feed.count), silver: -feed.cost }] : []),
-          ...sellLines(p, sold, game.items[out].name, x.made),
-          ...(spareSell ? [{ text: `${round(spare)} spare ${game.items[young].name}, sold in ${place(spareSell.city)}`, silver: spareSell.net * spare }] : []),
-        ],
+          ...(feed ? [{ text: buyText(feed.b, `${game.items[feed.i].name} as feed`, feed.count), silver: -feed.cost, ref: p.ref(feed.b, feed.i) }] : []),
+          ...sales, ...taxLines(p, sales.map((l, k) => ({ how: (k ? spareSell : sold).how, silver: l.silver }))),
+          ];
+        },
         note: f.mode === 'keep' ? 'You need the grown animals first. Their price is not included.' : '',
       };
     }

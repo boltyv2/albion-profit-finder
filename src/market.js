@@ -8,6 +8,8 @@ import { CITIES, DATA_DIR } from './config.js';
 
 const Q = 5;
 const HISTORY_DAYS = 7;
+/** The "seen at" of a price the player typed in: never too old. */
+export const ALWAYS = 0xFFFFFFFF;
 export const minutes = (ms) => Math.floor(ms / 60_000);
 const parseMinute = (s) => minutes(Date.parse(`${s}Z`));
 
@@ -30,6 +32,7 @@ export class Market {
     this.festivities = [];
     this.progress = null;
     this.error = null;
+    this.own = null; // The player's own prices, on a view made by withOwn.
   }
 
   static ARRAYS = ['ask', 'askAt', 'bid', 'bidAt', 'avg', 'vol'];

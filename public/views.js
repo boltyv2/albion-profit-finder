@@ -5,6 +5,8 @@ const SELL = (first = 'any') => ({
 });
 const SELL_TWO = (first) => ({ ...SELL(first), options: SELL().options.slice(1) });
 const BUY = { key: 'buy', type: 'seg', label: 'Buy', value: 'now', options: [['now', 'From listings'], ['order', 'By buy order']] };
+// Selling to a friend or keeping it costs no taxes, so every page can leave them out.
+const TAX = { key: 'tax', type: 'check', label: 'Count market taxes', value: true };
 const TIERS = { key: 'tiers', type: 'tiers', label: 'Tier', options: [4, 5, 6, 7, 8] };
 const ENCH = { key: 'ench', type: 'tiers', label: 'Enchantment', options: [0, 1, 2, 3, 4] };
 const TEXT = { key: 'text', type: 'text', label: 'Name contains' };
@@ -33,44 +35,44 @@ export const VIEWS = {
   flips: {
     name: 'Black Market flips', group: 'Trade', icon: 'T8_CAPEITEM_FW_CAERLEON', columns: STANDARD,
     intro: 'Buy equipment in a city and sell it on the Black Market in Caerleon. Trips from any other city cross full-loot zones; buying in Caerleon itself does not.',
-    filters: [SELL_TWO('now'), CITY('from', 'Buy in'), SHOP(GEAR), TIERS, ENCH, { key: 'enchant', type: 'check', label: 'Include enchanting first', value: true }, ROI, AGE(3), TEXT],
+    filters: [SELL_TWO('now'), TAX, CITY('from', 'Buy in'), SHOP(GEAR), TIERS, ENCH, { key: 'enchant', type: 'check', label: 'Include enchanting first', value: true }, ROI, AGE(3), TEXT],
     labels: { units: 'How many' },
   },
   trade: {
     name: 'City trades', group: 'Trade', icon: 'T5_MOUNT_OX', columns: STANDARD,
     intro: 'Buy in one city and sell for more in another, or relist in the same city.',
-    filters: [BUY, SELL_TWO('order'), { key: 'route', type: 'seg', label: 'Route', value: 'any', options: [['any', 'Any'], ['travel', 'Between cities'], ['same', 'Same city']] },
+    filters: [BUY, SELL_TWO('order'), TAX, { key: 'route', type: 'seg', label: 'Route', value: 'any', options: [['any', 'Any'], ['travel', 'Between cities'], ['same', 'Same city']] },
       CITY('from', 'Buy in'), CITY('to', 'Sell in'), TIERS, ENCH, ROI, VOL('1'), AGE(12), TEXT],
     labels: { units: 'How many' },
   },
   enchant: {
     name: 'Enchanting', group: 'Trade', icon: 'T8_RELIC', columns: STANDARD,
     intro: 'Buy equipment, raise it with runes, souls or relics, and sell it at the higher level. The quality stays the same.',
-    filters: [SELL(), WHERE, CITY('from', 'Buy in'), SHOP(GEAR), TIERS, ENCH, ROI, VOL('1'), AGE(3), TEXT],
+    filters: [SELL(), TAX, WHERE, CITY('from', 'Buy in'), SHOP(GEAR), TIERS, ENCH, ROI, VOL('1'), AGE(3), TEXT],
     labels: { units: 'How many' },
   },
   craft: {
     name: 'Crafting', group: 'Make', icon: 'T6_2H_TOOL_HAMMER', columns: STANDARD, perFocus: true, bonus: (c) => !RAW.has(c) && !EDIBLE.test(c),
     intro: 'Weapons, armour, mounts and other crafts in the place that pays best. Finished items are counted as Normal quality, so better rolls are extra.',
-    filters: [FOCUS, BUY, SELL(), SPOT('Craft in'), SUPPLY, WHERE, SHOP([...GEAR, ['mounts', 'Mounts'], ['other', 'Fish, extracts and tokens']]), TIERS, ENCH, ROI, VOL('1'), AGE(24), TEXT],
+    filters: [FOCUS, BUY, SELL(), TAX, SPOT('Craft in'), SUPPLY, WHERE, SHOP([...GEAR, ['mounts', 'Mounts'], ['other', 'Fish, extracts and tokens']]), TIERS, ENCH, ROI, VOL('1'), AGE(24), TEXT],
     labels: { units: 'Crafts' },
   },
   refine: {
     name: 'Refining', group: 'Make', icon: 'T7_METALBAR', columns: STANDARD, perFocus: true, bonus: (c) => RAW.has(c),
     intro: 'Turn raw resources into bars, planks, cloth, leather and blocks.',
-    filters: [FOCUS, BUY, SELL(), SPOT('Refine in'), SUPPLY, SHOP([['ore', 'Metal bars'], ['wood', 'Planks'], ['fiber', 'Cloth'], ['hide', 'Leather'], ['rock', 'Stone blocks']]), TIERS, ENCH, ROI, VOL('1'), AGE(24)],
+    filters: [FOCUS, BUY, SELL(), TAX, SPOT('Refine in'), SUPPLY, SHOP([['ore', 'Metal bars'], ['wood', 'Planks'], ['fiber', 'Cloth'], ['hide', 'Leather'], ['rock', 'Stone blocks']]), TIERS, ENCH, ROI, VOL('1'), AGE(24)],
     labels: { units: 'Crafts' },
   },
   food: {
     name: 'Food and potions', group: 'Make', icon: 'T7_POTION_REVIVE', columns: STANDARD, perFocus: true, bonus: (c) => EDIBLE.test(c),
     intro: 'Meals, potions and their ingredients. One craft makes several, and the figures are for the whole batch.',
-    filters: [FOCUS, BUY, SELL(), SPOT('Make in'), SUPPLY, SHOP([['food', 'Meals and ingredients'], ['potion', 'Potions']]), TIERS, ENCH, ROI, VOL('1'), AGE(24), TEXT],
+    filters: [FOCUS, BUY, SELL(), TAX, SPOT('Make in'), SUPPLY, SHOP([['food', 'Meals and ingredients'], ['potion', 'Potions']]), TIERS, ENCH, ROI, VOL('1'), AGE(24), TEXT],
     labels: { units: 'Batches' },
   },
   transmute: {
     name: 'Transmuting', group: 'Make', icon: 'T6_SOUL', columns: STANDARD,
     intro: 'Pay silver to raise a resource, rune, soul or relic. The cheapest chain of steps is worked out for you.',
-    filters: [BUY, SELL(), { ...CITY('city', 'Transmute in'), fees: ['stationFee'] }, TIERS, ENCH, ROI, VOL('1'), AGE(24), TEXT],
+    filters: [BUY, SELL(), TAX, { ...CITY('city', 'Transmute in'), fees: ['stationFee'] }, TIERS, ENCH, ROI, VOL('1'), AGE(24), TEXT],
     labels: { units: 'How many' },
   },
   meld: {
@@ -79,19 +81,19 @@ export const VIEWS = {
     // Tier, fragment and class in the order the Artifact Foundry asks for them.
     filters: [TIERS, { key: 'fragment', type: 'seg', label: 'Fragment', value: '', options: [['', 'All'], ['Rune', 'Rune'], ['Soul', 'Soul'], ['Relic', 'Relic'], ['Avalonian', 'Avalonian']] },
       { key: 'shop', type: 'seg', label: 'Class', value: '', options: [['', 'All'], ['Warrior', 'Warrior'], ['Mage', 'Mage'], ['Hunter', 'Hunter'], ['Any', 'Any class']] },
-      BUY, SELL('order'), CITY('city', 'Meld in'), AGE(24), { key: 'losing', type: 'check', label: 'Show those that lose silver', value: true }],
+      BUY, SELL('order'), TAX, CITY('city', 'Meld in'), AGE(24), { key: 'losing', type: 'check', label: 'Show those that lose silver', value: true }],
     labels: { units: 'Melds', net: 'Worth on average', profit: 'Average profit' },
   },
   farm: {
     name: 'Farming', group: 'Island', icon: 'T1_CARROT', columns: ['item', 'route', 'total', 'roi', 'days', 'profit', 'cost', 'net', 'vol', 'age'],
     intro: 'One full plot, collected once a day. Kept animals assume you already own them.',
-    filters: [FOCUS, SHOP([['plant', 'Crops and herbs'], ['raise', 'Raise animals'], ['keep', 'Eggs and milk']]), SELL(), CITY('city', 'Island by', 'Best city'), VOL('1'), AGE(24), TEXT],
+    filters: [FOCUS, SHOP([['plant', 'Crops and herbs'], ['raise', 'Raise animals'], ['keep', 'Eggs and milk']]), SELL(), TAX, CITY('city', 'Island by', 'Best city'), VOL('1'), AGE(24), TEXT],
     labels: { profit: 'Profit per harvest', total: 'Per plot a day', days: 'Days' },
   },
   labour: {
     name: 'Labourers', group: 'Island', icon: 'T8_JOURNAL_MAGE_FULL', columns: ['item', 'route', 'profit', 'roi', 'cost', 'net', 'vol', 'age'],
     intro: 'Buy a full journal, hand it to a labourer and sell what they bring back. One job takes 22 hours.',
-    filters: [BUY, SELL(), CITY('city', 'Buy in'), { ...TIERS, options: [2, 3, 4, 5, 6, 7, 8] }, AGE(24), TEXT],
+    filters: [BUY, SELL(), TAX, CITY('city', 'Buy in'), { ...TIERS, options: [2, 3, 4, 5, 6, 7, 8] }, AGE(24), TEXT],
     labels: { profit: 'Profit per job', net: 'Brings back' }, sort: 'profit',
   },
 };

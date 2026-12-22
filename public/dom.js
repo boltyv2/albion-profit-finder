@@ -13,8 +13,18 @@ export function h(tag, props = {}, ...kids) {
 h.svg = new Set(['g', 'path', 'line', 'rect', 'circle', 'text']);
 
 export const silver = (n) => (n === null || n === undefined ? '' : Math.round(n).toLocaleString('en-US'));
+/** Reads "5m", "2.5 m", "800k" and "5,000,000". */
+export function amount(text) {
+  const m = /^\s*([\d.,\s]+)\s*([km]?)\s*$/i.exec(text);
+  if (!m) return null;
+  const unit = { k: 1e3, m: 1e6 }[m[2].toLowerCase()];
+  const n = unit ? Number(m[1].replace(',', '.').replace(/\s/g, '')) * unit : Number(m[1].replace(/[,\s]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
 export const small = (n) => (n >= 10 || Number.isInteger(n) ? silver(n) : n.toLocaleString('en-US', { maximumFractionDigits: 1 }));
 export const percent = (x) => `${Math.round(x * 100).toLocaleString('en-US')}%`;
+/** 0.025 as "2.5%". */
+export const rate = (x) => `${Number((x * 100).toFixed(1))}%`;
 export function age(min) {
   if (min < 1) return 'now';
   if (min < 60) return `${min} min`;

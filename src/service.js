@@ -5,8 +5,9 @@ import { CITIES } from './config.js';
 import { Books } from './depth.js';
 import { run, VIEWS } from './finders/index.js';
 import { Market } from './market.js';
+import { OwnPrices, withOwn } from './own.js';
 import { hideoutSummary } from './places.js';
-import { indexGame, Pricing } from './pricing.js';
+import { indexGame, Pricing, salesTax } from './pricing.js';
 import * as store from './settings.js';
 
 const HOUR = 3_600_000;
@@ -25,6 +26,7 @@ export class Service {
     this.market = null;
     this.settings = store.DEFAULTS;
     this.books = new Books();
+    this.own = new OwnPrices();
     this.step = { what: 'Starting', done: 0, total: 0 };
     this.error = null;
     this.cache = new Map();
@@ -33,6 +35,7 @@ export class Service {
 
   async start() {
     this.settings = await store.load();
+    await this.own.load();
     try {
       let game = await gamedata.load();
       if (!game) game = await this.buildGame();
@@ -120,6 +123,40 @@ export class Service {
     return this.settings;
   }
 
+  /** Everything a search needs, with the player's own prices on top of the market's. */
+  context() {
+    return { game: this.game, market: withOwn(this.market, this.own.list(this.settings.server)), settings: this.settings, books: this.books };
+  }
+
+  async setPrices(prices) {
+    const known = (Array.isArray(prices) ? prices : []).filter((x) => this.game.byId.has(x?.id));
+    const done = await this.own.set(this.settings.server, known);
+    this.cache.clear();
+    return done;
+  }
+
+  async clearPrices() {
+    await this.own.clear(this.settings.server);
+    this.cache.clear();
+  }
+
+  /** The player's own prices, newest first, next to what the market says. */
+  ownPrices() {
+    const p = new Pricing(this.game, this.market, this.settings, { maxAgeHours: 1e6 });
+    return this.own.list(this.settings.server).filter((x) => this.game.byId.has(x.id)).sort((a, b) => b.at - a.at).map((x) => {
+      const i = this.game.byId.get(x.id);
+      const it = this.game.items[i];
+      const c = CITIES.indexOf(x.city);
+      const s = this.market.slot(i, Math.max(0, c), x.q);
+      const order = x.side === 'place' ? p.buy(i, c, 'order', x.q) : null;
+      const market = {
+        ask: () => this.market.ask[s], bid: () => this.market.bid[s], avg: () => this.market.avg[s], list: () => p.sellOrder(i, c, x.q)?.price,
+        place: () => (order?.how === 'order' ? order.price : 0), npc: () => Math.round((this.game.npc[x.id] || 0) * this.settings.silverFactor),
+      }[x.side]();
+      return { ...x, name: it.name, tier: it.tier, ench: it.ench, graded: it.q > 1, own: [x.side], market: Math.round(market || 0) };
+    });
+  }
+
   state() {
     const { market: m, game } = this;
     const now = Date.now();
@@ -135,6 +172,8 @@ export class Service {
         .map((f) => ({ ...game.daily[f.name], end: f.end })),
       game: game ? { date: game.version.date, items: game.items.length, recipes: game.recipes.length } : null,
       settings: this.settings,
+      own: game ? this.own.list(this.settings.server).length : 0,
+      taxes: game ? { sale: salesTax(game.constants, this.settings), setup: game.constants.setupFee } : null,
       cities: CITIES,
     };
   }
@@ -149,15 +188,16 @@ export class Service {
   }
 
   find(view, query) {
-    return this.cached(`${view}?${JSON.stringify(query)}`, () => run(view, query, this));
+    return this.cached(`${view}?${JSON.stringify(query)}`, () => run(view, query, this.context()));
   }
 
   async overview() {
     return this.cached('overview', async () => {
       const out = [];
+      const context = this.context();
       for (const [view, query] of OVERVIEW) {
-        const r = await run(view, { ...query, limit: '3' }, this);
-        out.push({ view, found: r.found, rows: r.rows });
+        const r = await run(view, { ...query, limit: '3' }, context);
+        out.push({ view, query, found: r.found, rows: r.rows });
         await new Promise(setImmediate); // Let other requests in between the searches.
       }
       return out;
@@ -182,22 +222,23 @@ export class Service {
     const i = this.game.byId.get(id);
     if (i === undefined) return null;
     const it = this.game.items[i];
-    const p = new Pricing(this.game, this.market, this.settings, { maxAgeHours: 1e6 });
-    const { market: m } = this;
+    const { market: m } = this.context();
+    const p = new Pricing(this.game, m, this.settings, { maxAgeHours: 1e6 });
     const cells = [];
     CITIES.forEach((city, c) => {
+      if (!c && !this.game.gear[i]) return; // The Black Market only takes equipment.
       for (let q = 1; q <= Math.max(1, it.q); q++) {
         const s = m.slot(i, c, q);
-        if (!m.ask[s] && !m.bid[s] && !m.avg[s]) continue;
         cells.push({
           city, q, ask: m.ask[s], askAge: m.ask[s] ? p.age(m.askAt[s]) : null, bid: m.bid[s], bidAge: m.bid[s] ? p.age(m.bidAt[s]) : null,
-          avg: Math.round(m.avg[s]), vol: Math.round(m.vol[s] * 10) / 10,
+          avg: Math.round(m.avg[s]), vol: Math.round(m.vol[s] * 10) / 10, own: ['ask', 'bid', 'avg'].filter((k) => p.mine(k, s) !== undefined),
         });
       }
     });
     return {
       id, name: it.name, tier: it.tier, ench: it.ench, weight: it.w, maxQ: Math.max(1, it.q), cells, gear: this.game.gear[i],
-      npc: this.game.npc[id] ? Math.round(this.game.npc[id] * this.settings.silverFactor) : null,
+      npc: this.game.npc[id] ? p.mine('npc', m.slot(i, 0, 1)) || Math.round(this.game.npc[id] * this.settings.silverFactor) : null,
+      npcOwn: p.mine('npc', m.slot(i, 0, 1)) !== undefined,
       siblings: [0, 1, 2, 3, 4].map((e) => siblingId(id, e)).filter((x) => this.game.byId.has(x)),
     };
   }

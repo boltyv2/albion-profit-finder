@@ -56,9 +56,9 @@ export function find(p, { buy = 'now', sell = 'any', sellWhere = 'any', city = '
         },
         tag: `From ${label(game.items[x.start])}`,
         lines: (actual) => [
-          { text: buyText(x.b, game.items[x.start].name, x.count), silver: -(actual?.paid[0] ?? x.b.cost) * x.count },
+          { text: buyText(x.b, game.items[x.start].name, x.count), silver: -(actual?.paid[0] ?? x.b.cost) * x.count, ref: p.ref(x.b, x.start) },
           ...x.steps.map((r) => ({ text: `Transmute to ${game.items[r.i].name} ${label(game.items[r.i])}`, silver: -r.fee })),
-          ...sellLines(p, out, it.name, 1, actual?.price),
+          ...sellLines(p, out, i, it.name, 1, actual?.price),
         ],
       });
     }

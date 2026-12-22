@@ -20,7 +20,7 @@ export function find(p, { buy = 'now', sell = 'order', route = 'any' } = {}) {
           if (same) {
             if (sell === 'now') continue;
             // Buying the cheapest listing removes it, so what is left to beat is the usual price.
-            if (b.how === 'now') {
+            if (b.how === 'now' && !out.own) {
               const price = Math.floor(p.typical(p.m.slot(i, to, q)));
               out = { ...out, price, net: price * (1 - p.tax - p.setup) };
             }
@@ -35,7 +35,7 @@ export function find(p, { buy = 'now', sell = 'order', route = 'any' } = {}) {
             at: Math.min(b.at, out.at), vol, tag: same ? (b.how === 'order' ? 'Buy and sell orders' : 'Relist') : '',
             plan: {
               needs: b.how === 'now' ? [{ id: it.id, city: from, q, n: 1 }] : [], fixed: b.how === 'now' ? 0 : b.cost,
-              sale: { id: it.id, city: to, q, how: sell, n: 1, net: out.net, price: out.price, relist: same && b.how === 'now' },
+              sale: { id: it.id, city: to, q, how: sell, n: 1, net: out.net, price: out.price, relist: same && b.how === 'now' && !out.own },
               cap: p.cap({ weight: it.w, moved: !same, vol: sell === 'now' && b.how === 'now' ? Infinity : vol }),
             },
             b, out,
@@ -45,9 +45,9 @@ export function find(p, { buy = 'now', sell = 'order', route = 'any' } = {}) {
       if (best) {
         const name = it.q > 1 ? `${it.name}, ${QUALITY[q]}` : it.name;
         best.lines = (actual) => [
-          { text: buyText(best.b, name, 1), silver: -(actual?.paid[0] ?? best.b.price) },
+          { text: buyText(best.b, name, 1), silver: -(actual?.paid[0] ?? best.b.price), ref: p.ref(best.b, i) },
           ...(best.b.how === 'order' ? [{ text: 'Setup fee for the buy order', silver: -(best.b.cost - best.b.price) }] : []),
-          ...sellLines(p, best.out, name, 1, actual?.price),
+          ...sellLines(p, best.out, i, name, 1, actual?.price),
         ];
         rows.push(best);
       }

@@ -1,4 +1,5 @@
-import { ageEl, age, get, h, level, percent, pic, post, QUALITY, seg, silver, small, stop, toast } from './dom.js';
+import { ageEl, age, amount, get, h, level, percent, pic, post, QUALITY, rate, seg, silver, small, stop, toast } from './dom.js';
+import { closeEditor, editable, editing, pricesIn } from './edit.js';
 import { prices } from './prices.js';
 import { settingsPage } from './settings.js';
 import { category, COLUMNS, FEES, PAGES, RESTS, VIEWS } from './views.js';
@@ -7,9 +8,11 @@ const $ = (id) => document.getElementById(id);
 const main = $('main');
 const detail = $('detail');
 
-export const app = { state: null, filters: read('filters') || {}, sort: {} };
+export const app = { state: null, filters: read('filters') || {}, sort: {}, keepFilters: saveFilters };
 let shownAt = ''; // Which prices the page on screen was built from.
 let request = 0;
+let reload = draw; // Fetches what is on screen again, without rebuilding the filters.
+let opened = null; // What the detail panel shows: { view, query, row }.
 
 function read(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
@@ -45,15 +48,6 @@ function buildTop() {
     h('button', { class: 'btn main-btn', id: 'refresh', type: 'button', onclick: async () => { app.state = await post('/api/refresh', {}); drawFresh(); setTimeout(poll, 400); } }, 'Refresh prices'),
   );
   drawFresh();
-}
-
-/** Reads "5m", "2.5 m", "800k" and "5,000,000". */
-export function amount(text) {
-  const m = /^\s*([\d.,\s]+)\s*([km]?)\s*$/i.exec(text);
-  if (!m) return null;
-  const unit = { k: 1e3, m: 1e6 }[m[2].toLowerCase()];
-  const n = unit ? Number(m[1].replace(',', '.').replace(/\s/g, '')) * unit : Number(m[1].replace(/[,\s]/g, ''));
-  return Number.isFinite(n) ? n : null;
 }
 
 function drawFresh() {
@@ -116,6 +110,9 @@ const valuesFor = (view) => {
   return out;
 };
 
+/** "Count market taxes" with today's rates, which depend on premium. */
+export const taxLabel = () => h('span', { title: 'Sales tax is 4% with premium and 8% without. A sell order also costs a 2.5% setup fee.' }, `Count market taxes (${rate(app.state.taxes?.sale ?? 0.04)} + ${rate(app.state.taxes?.setup ?? 0.025)})`);
+
 /** A switch for every city. One that is off is left out of every search, on all pages. */
 function cityBar(redraw) {
   const box = h('div', { class: 'towns', role: 'group', 'aria-label': 'Cities to include' });
@@ -172,7 +169,7 @@ function filterBar(view, onchange) {
   const control = (f) => {
     const v = now[f.key];
     if (f.type === 'seg') return h('fieldset', {}, h('legend', {}, f.label), seg(f.options, v, (x) => set(f.key, x), f.label));
-    if (f.type === 'check') return h('label', {}, h('span', { class: 'check' }, h('input', { type: 'checkbox', checked: v === true, onchange: (e) => set(f.key, e.target.checked) }), f.label));
+    if (f.type === 'check') return h('label', {}, h('span', { class: 'check' }, h('input', { type: 'checkbox', checked: v === true, onchange: (e) => set(f.key, e.target.checked) }), f.key === 'tax' ? taxLabel() : f.label));
     if (f.type === 'tiers') {
       const on = new Set(v ? v.split(',') : []);
       return h('fieldset', {}, h('legend', {}, f.label), h('div', { class: 'seg' }, f.options.map((o) => h('button', {
@@ -234,6 +231,15 @@ export function itemCell(r, asButton = true) {
 const how = (r) => ({ now: 'buy order', order: 'sell order' }[r.how] || '');
 const routeCell = (r) => h('div', { class: 'route' }, stop(r.from, r.supply && `from ${r.supply}`), r.to ? (r.to === r.from ? h('span', { class: 'stop' }, h('small', {}, `Sell here, ${how(r)}`)) : stop(r.to, how(r))) : null);
 
+const buyPrices = (r) => pricesIn(r.lines.filter((l) => l.silver < 0));
+const sellPrices = (r) => pricesIn(r.lines.filter((l) => l.silver > 0));
+
+/** Says that prices can be changed, and how many the player has changed. */
+function ownLine() {
+  const n = app.state.own;
+  return n ? [h('a', { href: '#prices', class: 'mine' }, n > 1 ? `${silver(n)} of your own prices are in use` : 'One of your own prices is in use')] : ['Double-click a price to use your own'];
+}
+
 function cell(key, r) {
   const n = (text, cls = '') => h('span', { class: `num ${cls}` }, text);
   switch (key) {
@@ -255,6 +261,7 @@ function cell(key, r) {
 async function results(view) {
   const v = VIEWS[view];
   const count = h('p', { class: 'count', role: 'status' });
+  const own = h('p', { class: 'count own' });
   const holder = h('div');
   const load = async () => {
     const mine = ++request;
@@ -269,6 +276,7 @@ async function results(view) {
     }
     if (mine !== request) return;
     shownAt = stamp();
+    own.replaceChildren(...ownLine());
     const cols = [...v.columns];
     if (v.perFocus && valuesFor(view).focus === true) cols.splice(cols.indexOf('total') + 1, 0, 'perFocus');
     count.textContent = data.rows.length ? `${data.found > data.rows.length ? `Best ${data.rows.length} of ${silver(data.found)}` : `${data.rows.length} found`}${data.error ? `. Order books could not be checked: ${data.error}` : ''}` : '';
@@ -283,8 +291,20 @@ async function results(view) {
           col.sort ? h('button', { type: 'button', onclick: () => { app.sort[view] = c; load(); } }, text) : text);
       }))),
       h('tbody', {}, data.rows.map((r) => {
-        const tr = h('tr', { onclick: () => { for (const x of tr.parentNode.children) x.classList.toggle('on', x === tr); openDetail(view, r); } },
-          cols.map((c) => h('td', { class: `${COLUMNS[c].left ? 'left' : ''} ${COLUMNS[c].hide || ''}` }, cell(c, r))));
+        const show = () => { for (const x of tr.parentNode.children) x.classList.toggle('on', x === tr); openDetail(view, r, String(queryFor(view))); };
+        let wait;
+        const tr = h('tr', {
+          class: !detail.hidden && opened?.view === view && opened.row.key === r.key ? 'on' : null,
+          onclick: (e) => {
+            clearTimeout(wait);
+            // The first half of a double-click on a price must not open the panel: that would move the price away.
+            if (!e.target.closest('.price')) show();
+            else if (e.detail < 2) wait = setTimeout(show, 280);
+          },
+        }, cols.map((c) => {
+          const td = h('td', { class: `${COLUMNS[c].left ? 'left' : ''} ${COLUMNS[c].hide || ''}` }, cell(c, r));
+          return c === 'cost' ? editable(td, buyPrices(r), pricesChanged) : c === 'net' ? editable(td, sellPrices(r), pricesChanged) : td;
+        }));
         return tr;
       }))));
   };
@@ -294,7 +314,8 @@ async function results(view) {
     bar.replaceWith(next);
     bar = next;
     load();
-  }), count, holder);
+  }), h('div', { class: 'counts' }, count, own), holder);
+  reload = load;
   await load();
 }
 
@@ -329,6 +350,7 @@ async function overview() {
   const holder = h('div', { class: 'sections' });
   main.replaceChildren(h('h1', {}, 'What pays best right now'),
     h('p', { class: 'intro' }, `Limited to what you can pay for, carry and sell in a day with ${silver(app.state.settings.budget)} silver. Pick a line to see the full calculation.`), bonusLine(), status(), cityBar(draw), holder);
+  reload = draw;
   const mine = ++request;
   let data;
   try {
@@ -342,7 +364,7 @@ async function overview() {
   const unit = { farm: 'per plot a day', labour: 'per job' };
   holder.replaceChildren(...data.map((s) => h('section', { class: 'section', 'data-group': VIEWS[s.view].group },
     h('header', {}, h('h2', {}, pic(VIEWS[s.view].icon), VIEWS[s.view].name), h('a', { href: `#${s.view}` }, s.rows.length ? `See all ${VIEWS[s.view].name.toLowerCase().replace('black market', 'Black Market')}` : 'Open')),
-    s.rows.length ? s.rows.map((r) => h('button', { class: 'pick', type: 'button', onclick: () => openDetail(s.view, r) },
+    s.rows.length ? s.rows.map((r) => h('button', { class: 'pick', type: 'button', onclick: () => openDetail(s.view, r, String(new URLSearchParams(s.query))) },
       h('span', { class: 'item' }, pic(r.id, r.q), h('span', { class: 'name' }, `${r.name} `, level(r.tier, r.ench)),
         h('span', { class: 'sub' }, stop(r.from), r.to && r.to !== r.from ? stop(r.to) : null, r.maxQ > 1 && ['flips', 'trade', 'enchant'].includes(s.view) ? QUALITY[r.q] : null)),
       h('span', { class: 'right' }, h('div', { class: `num total ${r.total < 0 ? 'bad' : 'good'}` }, silver(r.total)), h('div', { class: 'dim num' }, unit[s.view] || (r.units > 1 ? `${silver(r.units)} at ${silver(r.profit)}` : 'for one'))))) : h('p', { class: 'dim' }, 'Nothing profitable right now.'))));
@@ -359,22 +381,24 @@ function todo(view, r) {
   const it = many || r.makes > 1 ? 'them' : 'it';
   const times = many ? `${silver(n)} times` : 'once';
   const lines = r.buys
-    ? r.buys.map((b) => `Buy ${silver(b.amount)} ${b.name} in ${b.city}, paying up to ${silver(b.top)}${b.amount > 1 ? ' each' : ''}.`)
-    : view === 'trade' ? [`Place a buy order for ${silver(n)} in ${r.from} at ${silver(-r.lines[0].silver)}${each}.`] : ['Buy the materials listed below.'];
+    ? r.buys.map((b) => ({ text: `Buy ${silver(b.amount)} ${b.name} in ${b.city}, paying up to ${silver(b.top)}${b.amount > 1 ? ' each' : ''}.`, prices: [b.ref] }))
+    : view === 'trade' ? [{ text: `Place a buy order for ${silver(n)} in ${r.from} at ${silver(-r.lines[0].silver)}${each}.`, prices: buyPrices(r) }] : ['Buy the materials listed below.'];
   if (r.tag.startsWith('Enchant')) lines.push(`Raise ${it} to .${r.ench} with the runes, souls or relics.`);
   if (['craft', 'refine', 'food'].includes(view)) lines.push(`${view === 'refine' ? 'Refine' : 'Craft'} ${times} ${r.phrase}${r.focusCost ? `, using ${silver(r.focusCost * n)} focus` : ''}${many && r.lines.some((l) => l.text.startsWith('Materials returned')) ? ', and use what comes back for the next ones' : ''}.`);
   if (view === 'transmute') lines.push(`Transmute ${it} to ${r.tier}.${r.ench} in ${r.from}.`);
   if (view === 'meld') lines.push(`Choose ${r.phrase} at the Artifact Foundry in ${r.from}, and meld ${times}.`, 'Sell each artefact in the city shown below.');
-  else if (r.how === 'now') lines.push(`Sell to the buy orders in ${r.to}${r.sellDown ? `, down to ${silver(r.sellDown)}${many || r.makes > 1 ? ' each' : ''}` : ''}.`);
+  else if (r.how === 'now') lines.push({ text: `Sell to the buy orders in ${r.to}${r.sellDown ? `, down to ${silver(r.sellDown)}${many || r.makes > 1 ? ' each' : ''}` : ''}.`, prices: sellPrices(r) });
   else {
-    lines.push(`${r.to === r.from ? 'List' : `Take ${it} to ${r.to} and list`} ${it} at about ${silver(r.price)}${each}.`);
+    lines.push({ text: `${r.to === r.from ? 'List' : `Take ${it} to ${r.to} and list`} ${it} at about ${silver(r.price)}${each}.`, prices: sellPrices(r) });
   }
-  return h('ol', { class: 'todo' }, lines.map((t) => h('li', {}, t)));
+  return h('ol', { class: 'todo' }, lines.map((l) => (l.text ? editable(h('li', {}, l.text), l.prices, pricesChanged) : h('li', {}, l))));
 }
 
-export function openDetail(view, r) {
-  const line = (text, note, value, cls = '') => h('div', { class: cls }, h('dt', {}, text, note ? h('small', {}, note) : null),
-    h('dd', { class: `num ${value < 0 ? 'bad' : value > 0 || cls ? 'good' : ''}` }, value ? `${value > 0 && !cls ? '+' : ''}${silver(value)}`.replace('-', '−') : ''));
+export function openDetail(view, r, query, { stay = false, notice = [] } = {}) {
+  const scroll = stay ? detail.scrollTop : 0;
+  opened = { view, query, row: r };
+  const line = (text, note, value, cls = '', ref) => h('div', { class: cls }, h('dt', {}, text, note ? h('small', {}, note) : null),
+    editable(h('dd', { class: `num ${value < 0 ? 'bad' : value > 0 || cls ? 'good' : ''}` }, value ? `${value > 0 && !cls ? '+' : ''}${silver(value)}`.replace('-', '−') : ''), ref ? [ref] : [], pricesChanged, { focus: true }));
   const sum = r.lines.reduce((s, l) => s + l.silver, 0);
   const one = { craft: 'one craft', refine: 'one craft', food: 'one batch', meld: 'one meld', farm: 'one harvest', labour: 'one job' }[view] || 'one';
   const what = r.units > 1 || view === 'meld' ? `${one}, on average` : one;
@@ -384,26 +408,51 @@ export function openDetail(view, r) {
     h('div', { class: `head t${r.tier}` }, pic(r.id, r.q),
       h('div', {}, h('h2', {}, r.name), h('p', { class: 'dim' }, 'Tier ', level(r.tier, r.ench), `${r.maxQ > 1 ? `, ${QUALITY[r.q]}` : ''}${r.tag ? `, ${r.tag[0].toLowerCase()}${r.tag.slice(1)}` : ''}`)),
       h('button', { class: 'close', type: 'button', 'aria-label': 'Close details', onclick: closeDetail }, '×')),
+    ...notice,
     ...(steps ? [h('h3', {}, 'What to do'), steps] : []),
     h('h3', {}, `The numbers for ${what}`),
-    h('dl', { class: 'ledger' }, r.lines.map((l) => line(l.text, l.note, l.silver)), line('Profit', null, sum, 'sum')),
+    h('dl', { class: 'ledger' }, r.lines.map((l) => line(l.text, l.note, l.silver, '', l.ref)), line('Profit', null, sum, 'sum')),
     ...(r.units > 1 ? [
       h('h3', {}, view === 'flips' || view === 'trade' || view === 'enchant' ? `All ${silver(r.units)} together` : `${silver(r.units)} times`),
-      h('dl', { class: 'ledger' }, line('You pay', null, -(r.spent ?? r.cost * r.units)), line('You get after fees', null, r.earned ?? r.net * r.units), line('Profit', null, r.total, 'sum')),
+      h('dl', { class: 'ledger' }, line('You pay', null, -(r.spent ?? r.cost * r.units)), line(r.lines.some((l) => l.text.startsWith('Market taxes are not')) ? 'You get' : 'You get after taxes', null, r.earned ?? r.net * r.units), line('Profit', null, r.total, 'sum')),
     ] : []),
     ...(r.focusCost ? [h('p', { class: 'dim' }, `Uses ${silver(r.focusCost)} focus${r.perFocus ? ` each, worth ${small(r.perFocus)} silver a point` : ''}.`)] : []),
     ...(r.checked === false ? [h('p', { class: 'notice' }, 'The order book is missing recent entries for some of this, so how many you can do is a guess based on daily sales.')] : []),
     ...(view === 'meld' && r.total < 0 ? [h('p', { class: 'notice' }, 'This one loses silver on average right now.')] : []),
     ...(r.note ? [h('p', { class: 'notice' }, r.note)] : []),
+    h('p', { class: 'dim' }, 'Double-click a price above to use your own.'),
     h('p', { class: 'dim' }, `The oldest price used was seen ${r.age < 1 ? 'just now' : `${age(r.age)} ago`}. Check it in the game before you buy a lot.`),
     h('div', { class: 'actions' }, h('a', { class: 'btn', href: `#prices/${encodeURIComponent(r.id)}` }, 'See all prices')),
   );
   detail.hidden = false;
   document.body.classList.add('with-detail');
-  detail.scrollTop = 0;
+  detail.scrollTop = scroll;
+}
+
+/** After prices were changed: the list again, and the panel with the new numbers. */
+async function pricesChanged(state, changes, undo) {
+  app.state = state;
+  const was = detail.hidden ? null : opened;
+  await reload();
+  if (!was) return;
+  const data = await get(`/api/find/${was.view}?${was.query}&key=${encodeURIComponent(was.row.key)}`).catch(() => null);
+  if (!data || opened !== was || detail.hidden) return; // Something else was opened meanwhile.
+  const [row] = data.rows;
+  const back = h('button', { class: 'btn', type: 'button', onclick: async () => pricesChanged(await post('/api/prices', { prices: undo }), [], []) }, 'Undo my change');
+  // A price that is not part of the best way any more would vanish from the panel without a word.
+  const used = row ? pricesIn(row.lines) : [];
+  const left = changes.some((c) => c.price && !used.some((x) => x.id === c.id && x.city === c.city && x.q === c.q && (x.side === c.side || x.own.includes(c.side))));
+  if (row) {
+    openDetail(was.view, row, was.query, left ? { notice: [h('p', { class: 'notice' }, 'With your price another way pays better, so the calculation shows that one now.'), h('div', { class: 'actions' }, back)] } : { stay: true });
+    return;
+  }
+  detail.replaceChildren(detail.querySelector('.head'),
+    h('p', { class: 'notice' }, 'With your price this no longer pays, or it no longer fits the filters. That is why it left the list.'),
+    h('div', { class: 'actions' }, back, h('a', { class: 'btn', href: `#prices/${encodeURIComponent(was.row.id)}` }, 'See all prices')));
 }
 export function closeDetail() {
   detail.hidden = true;
+  opened = null;
   document.body.classList.remove('with-detail');
   for (const x of main.querySelectorAll('tr.on')) x.classList.remove('on');
 }
@@ -432,7 +481,7 @@ async function poll() {
     fillStatus();
     // New prices: redo the list, but never under someone who is typing or on the settings page.
     const typing = main.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName);
-    if (stamp() !== shownAt && !typing && !['settings', 'prices'].includes(route().name)) draw();
+    if (stamp() !== shownAt && !typing && !editing() && !['settings', 'prices'].includes(route().name)) draw();
   } catch {
     const box = $('fresh');
     if (box) box.textContent = 'The program has stopped. Start it again.';
@@ -440,9 +489,10 @@ async function poll() {
   pollTimer = setTimeout(poll, app.state?.progress ? 1000 : 15_000);
 }
 
-addEventListener('hashchange', () => { closeDetail(); main.scrollTop = 0; draw(); });
+addEventListener('hashchange', () => { closeEditor(); closeDetail(); main.scrollTop = 0; draw(); });
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && !detail.hidden) closeDetail(); });
 
+app.taxLabel = taxLabel;
 app.state = await get('/api/state');
 buildTop();
 await draw();

@@ -9,11 +9,12 @@ It only reads public data and never touches the game client.
 For Windows 10 and 11.
 
 1. Download `Albion-Profit-Finder.zip` from the [latest release](https://github.com/boltyv2/albion-profit-finder/releases/latest).
-2. Right-click the ZIP, choose **Extract All**, and keep all the files together in one folder.
-3. Install [Node.js](https://nodejs.org) 22 or newer if you don't have it. It is free, and the program tells you if it is missing.
-4. Double-click **Albion Profit Finder.exe**. It opens in a window of its own and stops completely when you close it.
+2. Right-click the ZIP, choose **Properties**, tick **Unblock** and press **OK**. Without this, Windows warns about the program the first time.
+3. Right-click the ZIP again, choose **Extract All**, and keep all the files together in one folder.
+4. Install [Node.js](https://nodejs.org) 22 or newer if you don't have it. It is free, and the program tells you if it is missing.
+5. Double-click **Albion Profit Finder.exe**. It opens in a window of its own and stops completely when you close it.
 
-The program is not signed, so Windows may say "Windows protected your PC" the first time. If you trust where you got it, choose **More info** and then **Run anyway**.
+If Windows still says "Windows protected your PC": the program is not signed, so Windows does not know who made it. If you got it from this page, choose **More info** and then **Run anyway**. If your antivirus names an actual threat, do not run it, and report it under Issues.
 
 The first start downloads the game files: the first results show after about 10 seconds, and everything is ready after about a minute. After that it starts in a second or two.
 
@@ -38,6 +39,8 @@ Click a line for a shopping list with the highest price to pay for each thing, a
 ## How the numbers are made
 
 - **Fees:** 4% sales tax with premium, 8% without, plus 2.5% for each buy or sell order you place.
+- **Not selling on the marketplace?** Untick **Count market taxes** on a page to leave the sale taxes out. The Black Market always takes them.
+- **Your own prices:** double-click a price anywhere to use yours. One number can rest on several prices, and then all of them are listed. Your prices are purple and are used on every page until you remove them under **Item prices**. They are kept per game server.
 - **Buying** uses the lowest listing. **Selling to buy orders** uses the highest buy order. **Selling by sell order** uses 1 silver under the lowest listing, but never more than the average sale price of the last week.
 - **How many** is limited by your silver, your weight, your focus and a share of what is sold in a day (20% unless you change it).
 - **The order book is checked** for the best 120 results on each page, materials included. Results that only work for an amount nobody is selling are cut down or removed. Farming and labourers are not checked this way.
@@ -74,6 +77,7 @@ src/gamedata.js     downloads the game files and compiles them to data/game.json
 src/api.js          price API client, with its rate limits (100 a minute, 300 in five minutes)
 src/market.js       prices and sales history in flat arrays, cached in data/cache
 src/pricing.js      the rules shared by every search
+src/own.js          the prices the player typed in, laid over the market's
 src/places.js       cities, hideout, island and Rests, and the bonuses each one gives
 src/depth.js        order-book check: the amount that earns the most
 src/finders/        one file per way to earn; index.js filters, checks and sorts

@@ -71,9 +71,9 @@ export function find(p, { enchant = true, only = false, sell = 'now', sellWhere 
       }
       if (best) {
         best.lines = (actual) => [
-          { text: `1 × ${it.name}, ${QUALITY[best.q]}, bought in ${place(best.from)}`, silver: -(actual?.paid[0] ?? best.buyPrice) },
-          ...best.mats.map((x, k) => ({ text: buyText(x.pick, game.items[game.byId.get(x.rid)].name, x.n), silver: -(actual?.paid[k + 1] ?? x.pick.cost) * x.n })),
-          ...sellLines(p, best.out, `${game.items[t].name}, ${QUALITY[best.q]}`, 1, actual?.price),
+          { text: `1 × ${it.name}, ${QUALITY[best.q]}, bought in ${place(best.from)}`, silver: -(actual?.paid[0] ?? best.buyPrice), ref: p.ref({ side: 'ask', city: best.from, q: best.q, price: best.buyPrice }, i) },
+          ...best.mats.map((x, k) => ({ text: buyText(x.pick, game.items[game.byId.get(x.rid)].name, x.n), silver: -(actual?.paid[k + 1] ?? x.pick.cost) * x.n, ref: p.ref(x.pick, game.byId.get(x.rid)) })),
+          ...sellLines(p, best.out, t, `${game.items[t].name}, ${QUALITY[best.q]}`, 1, actual?.price),
         ];
         rows.push(best);
       }
