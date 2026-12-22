@@ -14,6 +14,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const root = path.resolve(import.meta.dirname, '..');
 let dir;
 let child;
+let github; // Stands in for GitHub, so the tests ask nothing of the real one.
 
 /** A plain request, so the Host header can be anything. */
 const raw = (options, body) => new Promise((resolve, reject) => {
@@ -27,6 +28,8 @@ const raw = (options, body) => new Promise((resolve, reject) => {
 });
 
 before(async () => {
+  github = http.createServer((req, res) => res.end(JSON.stringify({ tag_name: 'v99.1', html_url: 'http://evil.example' })));
+  await new Promise((r) => github.listen(0, '127.0.0.1', r));
   // Its own data folder with ready-made prices, so nothing is fetched and the real settings are left alone.
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'albion-profit-'));
   await fs.writeFile(path.join(dir, 'game.json'), await fs.readFile(GAME_FILE));
@@ -42,7 +45,7 @@ before(async () => {
   const size = Buffer.alloc(4);
   size.writeUInt32LE(head.length);
   await fs.writeFile(target, Buffer.concat([size, head, ...Market.ARRAYS.map((k) => Buffer.from(m[k].buffer))]));
-  child = spawn(process.execPath, ['src/server.js', `--parent=${process.pid}`], { cwd: root, env: { ...process.env, PORT, DATA_DIR: dir }, stdio: 'ignore' });
+  child = spawn(process.execPath, ['src/server.js', `--parent=${process.pid}`], { cwd: root, env: { ...process.env, PORT, DATA_DIR: dir, UPDATE_URL: `http://127.0.0.1:${github.address().port}` }, stdio: 'ignore' });
   for (let i = 0; i < 100; i++) {
     const ok = await fetch(`${BASE}/api/state`).then((r) => r.json()).then((s) => s.ready).catch(() => false);
     if (ok) return;
@@ -52,6 +55,7 @@ before(async () => {
 });
 after(async () => {
   child?.kill();
+  github?.close();
   await new Promise((r) => setTimeout(r, 200));
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -59,6 +63,17 @@ after(async () => {
 test('answers the page and the ping', async () => {
   assert.equal((await fetch(`${BASE}/`)).status, 200);
   assert.deepEqual(await (await fetch(`${BASE}/api/ping`)).json(), { app: 'albion-profit-finder' });
+});
+
+test('says when a newer version is out, and only that', async () => {
+  let state;
+  for (let i = 0; i < 30 && !state?.update; i++) {
+    state = await (await fetch(`${BASE}/api/state`)).json();
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(state.update, '99.1');
+  assert.match(state.version, /^\d+\.\d+(\.\d+)?$/);
+  assert.ok(!JSON.stringify(state).includes('evil.example'), 'no address from outside reaches the page');
 });
 
 test('finds the crop the prices were set up for', async () => {

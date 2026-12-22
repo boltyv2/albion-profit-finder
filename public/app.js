@@ -2,7 +2,7 @@ import { ageEl, age, amount, get, h, level, percent, pic, post, QUALITY, rate, s
 import { closeEditor, editable, editing, pricesIn } from './edit.js';
 import { prices } from './prices.js';
 import { settingsPage } from './settings.js';
-import { category, COLUMNS, FEES, PAGES, RESTS, VIEWS } from './views.js';
+import { category, COLUMNS, DOWNLOAD, FEES, PAGES, RESTS, VIEWS } from './views.js';
 
 const $ = (id) => document.getElementById(id);
 const main = $('main');
@@ -46,12 +46,33 @@ function buildTop() {
     h('span', { class: 'spacer' }),
     h('div', { class: 'fresh', id: 'fresh' }),
     h('button', { class: 'btn main-btn', id: 'refresh', type: 'button', onclick: async () => { app.state = await post('/api/refresh', {}); drawFresh(); setTimeout(poll, 400); } }, 'Refresh prices'),
+    h('div', { class: 'update', id: 'update', role: 'status', hidden: true }),
   );
   drawFresh();
 }
 
+let hiddenUpdate = read('hiddenUpdate');
+/** Tells about a newer version, until it is hidden. The version after that one is announced again. */
+function drawUpdate() {
+  const { update, version } = app.state;
+  const box = $('update');
+  const show = !!update && hiddenUpdate !== update;
+  if (show && box.dataset.version !== update) {
+    box.dataset.version = update;
+    box.replaceChildren(h('span', {}, h('b', {}, `Version ${update} is out.`), ` You have ${version}.`),
+      h('a', { href: DOWNLOAD, target: '_blank', rel: 'noopener' }, 'See what is new and download it'),
+      h('button', { class: 'btn plain', type: 'button', onclick: () => {
+        hiddenUpdate = update;
+        try { localStorage.setItem('hiddenUpdate', JSON.stringify(update)); } catch { /* Then it is only hidden until the window closes. */ }
+        box.hidden = true;
+      } }, 'Hide'));
+  }
+  box.hidden = !show;
+}
+
 function drawFresh() {
   const { state } = app;
+  if ($('update')) drawUpdate();
   const box = $('fresh');
   if (!box) return;
   const p = state.progress;

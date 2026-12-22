@@ -16,6 +16,8 @@ For Windows 10 and 11.
 
 If Windows still says "Windows protected your PC": the program is not signed, so Windows does not know who made it. If you got it from this page, choose **More info** and then **Run anyway**. If your antivirus names an actual threat, do not run it, and report it under Issues.
 
+**Updating:** the program shows a message at the top when a new version is out. Close it, extract the new ZIP to the same place and replace the files. Your settings are kept.
+
 The first start downloads the game files: the first results show after about 10 seconds, and everything is ready after about a minute. After that it starts in a second or two.
 
 Set your silver, carry weight, daily focus and premium in the top bar. `5m` and `800k` work too. Server, focus efficiency and your hideout are under **Settings**. The row of cities above each list switches a city off everywhere. Station fees are on the crafting, refining, food and transmuting pages, next to the place you craft in, and those pages share them.
@@ -77,6 +79,7 @@ src/gamedata.js     downloads the game files and compiles them to data/game.json
 src/api.js          price API client, with its rate limits (100 a minute, 300 in five minutes)
 src/market.js       prices and sales history in flat arrays, cached in data/cache
 src/pricing.js      the rules shared by every search
+src/updates.js      looks for a newer version of the program on GitHub
 src/own.js          the prices the player typed in, laid over the market's
 src/places.js       cities, hideout, island and Rests, and the bonuses each one gives
 src/depth.js        order-book check: the amount that earns the most
@@ -91,4 +94,5 @@ data/               everything downloaded, and your settings; safe to delete, ex
 - `npm run gamedata` fetches the game files again. The program does this by itself when a newer version is out, checked once a week.
 - `npm run dev` restarts on changes.
 - `build.ps1` builds the .exe again after a change in `launcher/`.
+- For a new version, raise `version` in `package.json` and tag the release with the same number (`1.2.0` is `v1.2`). The update message compares the two.
 - If a patch changes the shape of the files, raise `FORMAT` in `src/gamedata.js` so old copies are rebuilt.

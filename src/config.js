@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -5,8 +6,10 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, 'data');
 export const PORT = Number(process.env.PORT) || 8310;
 
+/** The version in package.json. A release on GitHub has to carry the same number for the update message to work. */
+export const { version: VERSION } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 // Sent with every outside request. Deliberately generic: no names, no contact details.
-export const USER_AGENT = 'albion-profit-finder/1.1';
+export const USER_AGENT = `albion-profit-finder/${VERSION}`;
 
 export const API_HOSTS = {
   europe: 'https://europe.albion-online-data.com',

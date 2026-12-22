@@ -1,7 +1,7 @@
 // Holds the running state: game data, prices, settings, and the clock that keeps them fresh.
 import * as gamedata from './gamedata.js';
 import { apiGet } from './api.js';
-import { CITIES } from './config.js';
+import { CITIES, VERSION } from './config.js';
 import { Books } from './depth.js';
 import { run, VIEWS } from './finders/index.js';
 import { Market } from './market.js';
@@ -9,10 +9,12 @@ import { OwnPrices, withOwn } from './own.js';
 import { hideoutSummary } from './places.js';
 import { indexGame, Pricing, salesTax } from './pricing.js';
 import * as store from './settings.js';
+import { findUpdate, short } from './updates.js';
 
 const HOUR = 3_600_000;
 const HISTORY_EVERY = 6 * HOUR;
 const GAME_CHECK_EVERY = 7 * 24 * HOUR;
+const UPDATE_CHECK_EVERY = 6 * HOUR;
 
 // What the overview shows, in reading order.
 const OVERVIEW = [
@@ -31,9 +33,12 @@ export class Service {
     this.error = null;
     this.cache = new Map();
     this.busy = null;
+    this.update = null; // A newer version of the program, when there is one.
   }
 
   async start() {
+    this.checkUpdate();
+    setInterval(() => this.checkUpdate(), UPDATE_CHECK_EVERY).unref();
     this.settings = await store.load();
     await this.own.load();
     try {
@@ -53,6 +58,12 @@ export class Service {
 
   buildGame() {
     return gamedata.build((done, total) => { this.step = { what: 'Downloading game files', done, total }; });
+  }
+
+  async checkUpdate() {
+    try {
+      this.update = await findUpdate();
+    } catch { /* No connection, or GitHub is busy: the next round tries again. */ }
   }
 
   /** A new game patch changes recipes and items, so rebuild when the dump has moved on. */
@@ -175,6 +186,8 @@ export class Service {
       own: game ? this.own.list(this.settings.server).length : 0,
       taxes: game ? { sale: salesTax(game.constants, this.settings), setup: game.constants.setupFee } : null,
       cities: CITIES,
+      version: short(VERSION),
+      update: this.update,
     };
   }
 

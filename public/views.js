@@ -22,6 +22,8 @@ const FOCUS = { key: 'focus', type: 'check', label: 'Use focus' };
 const SHOP = (options) => ({ key: 'shop', type: 'select', label: 'Type', value: '', options: [['', 'All'], ...options] });
 const GEAR = [['weapons', 'Weapons'], ['offhands', 'Off-hands'], ['head', 'Head'], ['armors', 'Chest'], ['shoes', 'Shoes'], ['capes', 'Capes'], ['bags', 'Bags'], ['gathering', 'Gathering gear and tools']];
 
+export const DOWNLOAD = 'https://github.com/boltyv2/albion-profit-finder/releases/latest';
+
 // Station fees, set next to the place they are paid in. They are settings, so every page shares them.
 export const FEES = { stationFee: 'Station fee per 100 nutrition', hideoutFee: 'Fee in your hideout', islandFee: 'Fee on your island' };
 

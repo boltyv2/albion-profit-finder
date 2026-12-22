@@ -50,7 +50,7 @@ button { cursor: pointer; }
 .skip:focus { left: 8px; top: 8px; z-index: 9; background: var(--accent); color: var(--dark); padding: 8px 12px; }
 
 /* Top bar */
-.top { --accent: #f4bb4a; grid-area: top; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.top { --accent: #f4bb4a; grid-area: top; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; --pad: 20px; padding: 10px var(--pad); background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { font: 600 17px/1 var(--display); display: flex; align-items: center; gap: 9px; white-space: nowrap; }
 .brand img { width: 24px; height: 24px; }
 .top label { display: flex; align-items: center; gap: 8px; color: var(--ink-2); }
@@ -78,6 +78,11 @@ a.btn { text-decoration: none; color: var(--ink); }
 .btn.plain { background: none; border-color: transparent; color: var(--accent); padding: 5px 8px; }
 .meter { height: 3px; background: var(--line); margin-top: 4px; width: 190px; margin-left: auto; }
 .meter i { display: block; height: 100%; background: #f4bb4a; width: 0; }
+
+/* A newer version is out */
+.update { flex: 0 0 calc(100% + 2 * var(--pad)); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 2px calc(-1 * var(--pad)) -10px; padding: 7px var(--pad); background: color-mix(in srgb, #7dbcf2 20%, var(--panel)); border-top: 1px solid color-mix(in srgb, #7dbcf2 45%, var(--panel)); }
+.update a { color: #a5d3fb; }
+.update .btn { margin-left: auto; min-height: 0; padding: 2px 8px; color: var(--ink-2); }
 
 /* Navigation */
 .nav { grid-area: nav; padding: 14px 0; overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); }
@@ -268,6 +273,6 @@ details summary { cursor: pointer; color: var(--accent); margin-top: 14px; }
   .hide-s { display: none; }
   .item { min-width: 150px; }
   th, td { padding: 7px 6px; }
-  .top { padding: 8px 14px; gap: 8px 14px; }
+  .top { --pad: 14px; gap: 8px 14px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

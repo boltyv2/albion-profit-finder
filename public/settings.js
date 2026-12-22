@@ -1,5 +1,5 @@
 import { get, h, pic, silver, toast } from './dom.js';
-import { category, PAGES, RESTS } from './views.js';
+import { category, DOWNLOAD, PAGES, RESTS } from './views.js';
 
 const SERVERS = [['europe', 'Europe'], ['americas', 'Americas'], ['asia', 'Asia']];
 
@@ -66,6 +66,7 @@ export async function settingsPage(main, app, save) {
         number('marketShare', 'Your share of daily sales, %', 'How much of what a city sells in a day you expect to sell yourself. Lower is more careful.'),
         number('autoRefresh', 'Fetch new prices every, minutes', '0 turns it off. Sales history is fetched every six hours.')),
       h('section', {}, h('h2', {}, 'Data'),
+        h('p', { class: 'dim' }, `This is version ${app.state.version} of the program. `, app.state.update ? h('a', { href: DOWNLOAD, target: '_blank', rel: 'noopener' }, `Version ${app.state.update} is out`) : 'You get a message at the top when there is a newer one.'),
         h('p', { class: 'dim' }, app.state.game ? `Game files from ${new Date(app.state.game.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })} with ${silver(app.state.game.items)} items and ${silver(app.state.game.recipes)} recipes. A newer version is looked for every week.` : 'Game files are not loaded.'),
         h('p', { class: 'dim' }, 'Prices come from the Albion Online Data Project, where players share what they see in the market. Running its free client while you play makes the prices you look at appear here within minutes.'))));
   await showHideout();
