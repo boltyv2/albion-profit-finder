@@ -8,7 +8,7 @@ It only reads public data and never touches the game client.
 
 For Windows 10 and 11.
 
-1. Open **Releases** on the right side of the GitHub page and download `Albion-Profit-Finder.zip`. You have to be signed in to GitHub with an account that has access.
+1. Download `Albion-Profit-Finder.zip` from the [latest release](https://github.com/boltyv2/albion-profit-finder/releases/latest).
 2. Right-click the ZIP, choose **Extract All**, and keep all the files together in one folder.
 3. Install [Node.js](https://nodejs.org) 22 or newer if you don't have it. It is free, and the program tells you if it is missing.
 4. Double-click **Albion Profit Finder.exe**. It opens in a window of its own and stops completely when you close it.
