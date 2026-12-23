@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CLUSTER_CITY, CLUSTER_REST, DATA_DIR, USER_AGENT } from './config.js';
+import { compileSpecs } from './specs.js';
 
 const RAW = 'https://raw.githubusercontent.com/ao-data/ao-bin-dumps/master/';
 const COMMITS = 'https://api.github.com/repos/ao-data/ao-bin-dumps/commits?per_page=1';
@@ -18,15 +19,19 @@ const FILES = {
   festivities: 'festivities.json',
   hideouts: 'hideouts.json',
   world: 'cluster/world.json',
+  specs: 'achievements.json',
+  // The same once more, because only this one keeps the order. The game numbers the specs by it.
+  specOrder: 'achievements.xml',
 };
 
 // Bump when the compiled shape changes, so an old game.json is rebuilt.
-export const FORMAT = 2;
+export const FORMAT = 5;
 export const GAME_FILE = path.join(DATA_DIR, 'game.json');
 
 const list = (x) => (x === undefined || x === null ? [] : Array.isArray(x) ? x : [x]);
 const num = (x, fallback = 0) => (x === undefined || x === '' ? fallback : Number(x));
 const round = (x, d = 4) => Number(x.toFixed(d));
+const share = (weights) => { const sum = weights.reduce((s, w) => s + w, 0); return weights.map((w) => round(w / sum, 6)); };
 
 const KINDS = new Set(['weapon', 'equipmentitem', 'transformationweapon', 'simpleitem',
   'consumableitem', 'farmableitem', 'mount', 'journalitem']);
@@ -79,9 +84,11 @@ export function compile(raw) {
   };
 
   // What the crafting stations really offer. Some items carry a "recipe" that only exists to give them a value.
+  // Neither do the shops of traders out in the open world, and stations only the makers of the game have.
   const craftable = new Set();
   for (const kind of ['craftbuilding', 'meldbuilding', 'factionbuilding']) {
     for (const b of list(raw.buildings.buildings[kind])) {
+      if (/TESTFORGE|NPC_SHOP|MOB_SETS|ARENA_AGENCY/.test(b['@uniquename'])) continue;
       for (const c of list(b.craftingitemlist?.craftitem)) craftable.add(c['@uniquename']);
     }
   }
@@ -107,6 +114,23 @@ export function compile(raw) {
     }
     values.set(id, v);
     return v;
+  };
+
+  // The fame an item carries: its own, or that of everything in it. Crafting gives that, and a craft with an artefact somewhat more.
+  const fames = new Map();
+  const fameOf = (id, depth = 0) => {
+    if (fames.has(id)) return fames.get(id);
+    if (depth > 12) return 0;
+    const [name, ench] = split(id);
+    const it = base.get(name);
+    let f = 0;
+    if (it?.['@famevalue'] !== undefined && !(ench && !/_LEVEL\d$/.test(name))) f = Number(it['@famevalue']);
+    else {
+      const r = rawRecipes(id).find((x) => x.craftresource && x['@swaptransaction'] !== 'true');
+      if (r) f = list(r.craftresource).reduce((s, c) => s + fameOf(marketId(c['@uniquename'], c['@enchantmentlevel']), depth + 1) * num(c['@count']), 0) / num(r['@amountcrafted'], 1);
+    }
+    fames.set(id, f);
+    return f;
   };
 
   const items = [];
@@ -186,6 +210,8 @@ export function compile(raw) {
         focus: num(r['@craftingfocus']),
         iv: round(itemValue(id)),
         tier: num(it['@tier']),
+        // What one craft gives, before premium. Changing one resource into another gives none.
+        fame: transmute ? 0 : round(fameOf(id) * num(r['@amountcrafted'], 1) * num(it['@destinyandjournalcraftfamefactor'], 1), 2),
         product: r['@returnproductnotresource'] === 'true',
         // Fragments are changed at the Artifact Foundry, which charges no usage fee.
         noFee: FRAGMENT.test(id),
@@ -283,8 +309,9 @@ export function compile(raw) {
     if (type && num(it['@nutrition']) && known.has(it['@uniquename'])) (feed[type] ??= []).push([it['@uniquename'], num(it['@nutrition'])]);
   }
 
-  // Labourers.
+  // Labourers. What fills a journal: resources of three tiers, or crafts of its own tier.
   const journals = [];
+  const fills = new Map();
   for (const it of base.values()) {
     if (it.kind !== 'journalitem' || /TROPHY/.test(it['@uniquename'])) continue;
     const id = it['@uniquename'];
@@ -293,6 +320,8 @@ export function compile(raw) {
     const total = entries.reduce((s, l) => s + num(l['@weight'], 1), 0);
     const amount = num(it['@baselootamount']);
     const type = /_JOURNAL_(.+)$/.exec(id)[1];
+    const mission = it.famefillingmissions?.gatherfame || it.famefillingmissions?.craftitemfame;
+    for (const x of list(mission?.validitem)) fills.set(x['@id'], [...(fills.get(x['@id']) || []), journals.length]);
     journals.push({
       id, type, tier: num(it['@tier']), fame: num(it['@maxfame']),
       crafting: ['WARRIOR', 'HUNTER', 'MAGE', 'TOOLMAKER'].includes(type),
@@ -304,6 +333,15 @@ export function compile(raw) {
       ]),
     });
   }
+
+  for (const r of recipes) {
+    const [k] = fills.get(split(r.out)[0]) || [];
+    if (r.fame && k !== undefined && journals[k].tier === r.tier) r.journal = k;
+  }
+
+  // Raw resources, with the fame for gathering one and the journals that fills.
+  const gather = items.filter((x) => /^T\d_(WOOD|ROCK|ORE|HIDE|FIBER)(_LEVEL\d@\d)?$/.test(x.id) && x.tier > 1)
+    .map((x) => ({ id: x.id, what: /^T\d_([A-Z]+)/.exec(x.id)[1].toLowerCase(), fame: fameOf(x.id), journals: fills.get(split(x.id)[0]) || [] }));
 
   // Melding: which artefacts a pile of runes, souls, relics or shards can turn into.
   const aspects = { red: 'Warrior', blue: 'Mage', green: 'Hunter', all: 'Any' };
@@ -341,21 +379,27 @@ export function compile(raw) {
     focusBonus: num(g.ActionFocus.CraftingEfficiency['@bonus']),
     focusBase: num(g.ActionFocus['@costreductionconstant']),
     maxYield: num(g.LabourerSettings['@maxyield']),
+    // The chance of each quality in one roll, and the quality points focus adds.
+    quality: share(list(g.CraftingQualityChances.QualityLevel).map((q) => num(q['@weight']))),
+    focusQuality: num(g.ActionFocus.CraftingQuality['@bonus']),
+    studyFame: num(g.StudyFame['@factor']),
   };
 
+  const specs = compileSpecs(raw.specs, recipes, farm, raw.specOrder);
+
   return {
-    format: FORMAT, constants, items, recipes, upgrades, npc, cities, rests, hideouts, power, farm, feed, journals, melds, daily, refining: [...refining],
+    format: FORMAT, constants, specs, items, recipes, upgrades, npc, cities, rests, hideouts, power, farm, feed, journals, melds, gather, daily, refining: [...refining],
   };
 }
 
-async function getJson(url) {
+async function download(url) {
   const res = await fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(120_000) });
   if (!res.ok) throw new Error(`${url} answered ${res.status}`);
-  return res.json();
+  return url.endsWith('.xml') ? res.text() : res.json();
 }
 
 export async function latestVersion() {
-  const [c] = await getJson(COMMITS);
+  const [c] = await download(COMMITS);
   return { sha: c.sha, date: c.commit.committer.date };
 }
 
@@ -365,7 +409,7 @@ export async function build(onProgress = () => {}) {
   const keys = Object.keys(FILES);
   for (const [i, k] of keys.entries()) {
     onProgress(i, keys.length);
-    raw[k] = await getJson(RAW + FILES[k]);
+    raw[k] = await download(RAW + FILES[k]);
   }
   const game = compile(raw);
   if (game.items.length < 5000 || game.recipes.length < 2000) {

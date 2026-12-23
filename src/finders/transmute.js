@@ -38,7 +38,7 @@ export function find(p, { buy = 'now', sell = 'any', sellWhere = 'any', city = '
       if (!changed) break;
     }
     for (const [i, x] of made) {
-      const out = p.bestSell(i, { how: sell, where: sellWhere, city: c });
+      const out = p.bestSell(i, { how: sell, where: sellWhere, city: c, from: c });
       if (!out) continue;
       const profit = out.net - x.cost;
       if (profit <= 0) continue;
@@ -51,9 +51,10 @@ export function find(p, { buy = 'now', sell = 'any', sellWhere = 'any', city = '
         plan: {
           needs: x.b.how === 'now' ? [{ id: game.items[x.start].id, city: c, q: 1, n: x.count }] : [],
           fixed: x.cost - (x.b.how === 'now' ? x.b.cost * x.count : 0),
-          sale: { id: it.id, city: out.city, q: 1, how: out.how, n: 1, net: out.net, price: out.price },
+          sale: { id: it.id, city: out.city, q: 1, how: out.how, n: 1, net: out.net, price: out.price, safe: out.safe },
           cap: p.cap({ weight: it.w, moved: out.city !== c, vol: out.how === 'now' ? Infinity : out.vol }),
         },
+        hauls: [{ from: c, to: out.city, kg: it.w }],
         tag: `From ${label(game.items[x.start])}`,
         lines: (actual) => [
           { text: buyText(x.b, game.items[x.start].name, x.count), silver: -(actual?.paid[0] ?? x.b.cost) * x.count, ref: p.ref(x.b, x.start) },

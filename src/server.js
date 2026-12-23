@@ -6,7 +6,7 @@ import { icon } from './icons.js';
 import { Service, VIEWS } from './service.js';
 
 const PUBLIC = path.join(ROOT, 'public');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png', '.woff2': 'font/woff2' };
 const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 const ORIGINS = new Set([...HOSTS].map((h) => `http://${h}`));
 
@@ -36,11 +36,20 @@ async function api(res, url) {
   const query = Object.fromEntries(url.searchParams);
   if (name === 'find' && Object.hasOwn(VIEWS, arg || '')) return send(res, 200, await service.find(arg, query));
   if (name === 'overview') return send(res, 200, await service.overview(query));
-  if (name === 'search') return send(res, 200, service.search(query.text || ''));
+  if (name === 'search') return send(res, 200, service.search(query.text || '', { made: query.made === '1' }));
   if (name === 'traded') return send(res, 200, await service.traded());
   if (name === 'specs') return send(res, 200, service.specs());
-  if (name === 'hideouts') return send(res, 200, service.hideouts());
+  if (name === 'places') return send(res, 200, service.places());
   if (name === 'own') return send(res, 200, service.ownPrices());
+  if (name === 'trip') return send(res, 200, await service.trips(query));
+  if (name === 'day') return send(res, 200, await service.day(query));
+  if (name === 'next') return send(res, 200, await service.nextSpec(query));
+  if (name === 'alerts') return send(res, 200, service.alertList());
+  if (name === 'log') return send(res, 200, service.logView());
+  if (name === 'manual') {
+    const craft = service.manual(arg);
+    return craft ? send(res, 200, craft) : send(res, 404, { error: 'That item cannot be crafted' });
+  }
   if (name === 'item') {
     const item = service.item(arg);
     return item ? send(res, 200, item) : send(res, 404, { error: 'No such item' });
@@ -58,7 +67,7 @@ async function post(req, res, url) {
   let body = '';
   for await (const part of req) {
     body += part;
-    if (body.length > 20_000) return send(res, 413, { error: 'Too much' });
+    if (body.length > 1_000_000) return send(res, 413, { error: 'Too much' });
   }
   if (url.pathname === '/api/refresh') {
     service.refresh();
@@ -80,12 +89,17 @@ async function post(req, res, url) {
     else if (!await service.setPrices(input?.prices)) return send(res, 400, { error: 'That is not a price' });
     return send(res, 200, service.state());
   }
+  if (url.pathname === '/api/alerts' || url.pathname === '/api/log') {
+    if (!service.game || !service.market) return send(res, 503, { error: 'Still starting' });
+    if (url.pathname === '/api/alerts') return await service.setAlerts(input?.alerts) ? send(res, 200, service.alertList()) : send(res, 400, { error: 'That alert is not complete' });
+    return await service.log.set({ server: service.settings.server, ...input }) ? send(res, 200, service.logView()) : send(res, 400, { error: 'That is not complete' });
+  }
   return send(res, 404, { error: 'Not found' });
 }
 
 async function picture(res, url) {
   const name = decodeURIComponent(url.pathname.slice(6)).replace(/\.png$/, '');
-  const data = await icon(name, url.searchParams.get('q') || '1');
+  const data = await icon(name, url.searchParams.get('q') || '1', url.searchParams.get('size') || 'small');
   if (!data) return send(res, 404, { error: 'No picture' });
   res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=604800' });
   return res.end(data);

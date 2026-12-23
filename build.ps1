@@ -1,8 +1,17 @@
-# Builds "Albion Profit Finder.exe" with the C# compiler that comes with Windows. Nothing to install.
+# Builds "Albion Profit Finder.exe" and reader\SpecReader.exe with the C# compiler that comes with Windows. Nothing to install.
+# .\build.ps1 -Only reader leaves the program itself alone: Windows trusts a file less every time it changes.
+param([ValidateSet('all', 'reader')] [string]$Only = 'all')
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $icon = Join-Path $here 'launcher\app.ico'
+
+$reader = Join-Path $here 'reader\SpecReader.exe'
+New-Item -ItemType Directory -Force (Split-Path $reader) | Out-Null
+& $csc /nologo /target:exe /optimize+ "/out:$reader" (Join-Path $here 'launcher\SpecReader.cs')
+if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
+Write-Host "Built $reader"
+if ($Only -eq 'reader') { return }
 
 if (-not (Test-Path $icon)) {
     # The logo from public/icon.svg, in the same coordinates, drawn at the sizes Windows asks for.

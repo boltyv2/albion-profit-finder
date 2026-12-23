@@ -141,7 +141,7 @@ test('own prices: every price in every calculation can be changed', async () => 
     const row = (await run(view, {}, context(m))).rows[0];
     if (!row) continue;
     const refs = row.lines.filter((l) => l.ref);
-    assert.ok(refs.some((l) => l.silver < 0) && refs.some((l) => l.silver > 0), `${view} has a price to buy and one to sell`);
+    assert.ok((view === 'gather' || refs.some((l) => l.silver < 0)) && refs.some((l) => l.silver > 0), `${view} has a price to buy and one to sell`);
     for (const { ref, silver } of refs) {
       const price = silver < 0 ? 7 : 123_456; // A dearer purchase could rightly lose to the merchant.
       const p = pricing(own(m, [ref.side, ref.id, ref.city, price, ref.q]));

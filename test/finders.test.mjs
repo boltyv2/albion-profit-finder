@@ -38,7 +38,7 @@ test('station fee: a Broadsword costs 216 silver at 500 per 100 nutrition', () =
 });
 
 test('focus cost halves for every 10,000 efficiency points', () => {
-  near(assert, pricing(market(), { specs: { sword: 10_000 } }).focusCost(1286, 'sword'), 643, 0.5);
+  near(assert, pricing(market(), { characters: [{ id: 'a', name: '', levels: {}, points: { sword: 10_000 } }] }).focusCost(1286, undefined, 'sword'), 643, 0.5);
   assert.equal(pricing(market()).focusCost(1286, 'sword'), 1286);
 });
 
@@ -117,33 +117,35 @@ test('crafting: returned materials, station fee and specialty city', () => {
 });
 
 const place = (pick, extra) => placesFor(pricing(market(), extra), pick)[0];
+const HO = (zone, power, more) => ({ hideouts: [{ id: 'a', name: '', zone, power, fee: 500, craft: true, ...more }] });
+const isle = (city, more) => ({ id: city.toLowerCase().replace(' ', ''), name: '', guild: false, city, level: 6, farm: 16, labourers: 0, yield: 150, fee: 500, craft: true, ...more });
 const back = (at, group, cat, focus = 0) => {
   const b = bonusAt(at, group, cat);
   return returnRate(b.base + b.specialty + b.power + focus) * 100;
 };
 
 test('hideouts: the published rates for a quality 6 swamp at power level 9', () => {
-  const at = place('hideout', { hideoutZone: 'Deathwisp Bog', hideoutPower: 9 });
+  const at = place('hideout:a', HO('Deathwisp Bog', 9));
   near(assert, back(at, 'gear', 'firestaff'), 45.05);
   near(assert, back(at, 'gear', 'firestaff', 0.59), 58.5, 0.05);
   near(assert, back(at, 'gear', 'sword'), returnRate(0.26) * 100);
   near(assert, back(at, 'refining', 'ore'), 13.04, 0.01);
-  const low = place('hideout', { hideoutZone: 'Deathwisp Bog', hideoutPower: 1 });
+  const low = place('hideout:a', HO('Deathwisp Bog', 1));
   near(assert, back(low, 'gear', 'firestaff'), returnRate(0.26) * 100);
   assert.equal(back(low, 'gear', 'sword'), 0, 'level 1 gives nothing outside the zone');
 });
 
 test('hideouts: an Avalon road refines at 10%, its own resource at 20%', () => {
-  const at = place('hideout', { hideoutZone: 'Quatun-Nusas', hideoutPower: 9 });
+  const at = place('hideout:a', HO('Quatun-Nusas', 9));
   near(assert, back(at, 'refining', 'hide'), 16.67);
   near(assert, back(at, 'refining', 'ore'), 9.09);
-  const mine = hideoutSummary(pricing(market(), { hideoutZone: 'Quatun-Nusas', hideoutPower: 9 }));
+  const mine = hideoutSummary(game, HO('Quatun-Nusas', 9).hideouts[0]);
   assert.equal(mine.resource, 'hide');
   assert.equal(mine.special.length, 5);
 });
 
 test('islands keep the specialty of their city but not the city bonus', () => {
-  const at = place('island', { islandCity: 'Lymhurst' });
+  const at = place('island:lymhurst', { islands: [isle('Lymhurst')] });
   near(assert, back(at, 'refining', 'fiber'), 28.57);
   near(assert, back(at, 'refining', 'fiber', 0.59), 49.75);
   near(assert, back(at, 'gear', 'sword'), 13.04);
@@ -160,11 +162,12 @@ test('the Rests craft like a city and refine at 15%', () => {
 test('"best place" looks at the hideout once its zone is known, and at the rest only when ticked', () => {
   const names = (extra) => placesFor(pricing(market(), extra)).map((x) => x.name);
   assert.equal(names({}).length, 7);
-  assert.equal(names({ hideoutZone: 'No Such Zone' }).length, 7);
-  assert.deepEqual(names({ hideoutZone: 'Deathwisp Bog', islandCity: 'Martlock', alsoCraftAt: ['island', "Merlyn's Rest"] }).slice(-3).sort(),
-    ["Merlyn's Rest", 'Thetford', 'Your hideout']);
-  assert.ok(names({ islandCity: 'Martlock', alsoCraftAt: ['island'] }).includes('Island by Martlock'));
-  assert.deepEqual(placesFor(pricing(market()), 'hideout'), []);
+  assert.equal(names(HO('No Such Zone', 9)).length, 7);
+  assert.equal(names(HO('constructor', 9)).length, 7);
+  assert.equal(names(HO('Deathwisp Bog', 9, { craft: false })).length, 7);
+  assert.deepEqual(names({ ...HO('Deathwisp Bog', 9), islands: [isle('Martlock')], alsoCraftAt: ["Merlyn's Rest"] }).slice(7), ['Martlock island', "Merlyn's Rest", 'Deathwisp Bog']);
+  assert.deepEqual(placesFor(pricing(market()), 'hideout:a'), []);
+  assert.equal(placesFor(pricing(market()), 'island').length, 7, 'without an island of their own: one beside each city');
 });
 
 test('crafting in a hideout: supplied from a city, its own fee, and the materials have to be carried', () => {
@@ -175,9 +178,9 @@ test('crafting in a hideout: supplied from a city, its own fee, and the material
   set(m, 'T4_LEATHER', 'Martlock', { ask: 200 });
   set(m, 'T4_MAIN_SWORD', 'Lymhurst', { ask: 20_000, avg: 9000, vol: 5000 });
   const forest = Object.keys(game.hideouts).find((z) => game.hideouts[z].what === 'Forest, quality 6');
-  const extra = { hideoutZone: forest, hideoutPower: 9, hideoutFee: 100, budget: 1e9, carry: 1000 };
-  const [row] = craft.find(pricing(m, extra), { groups: ['gear'], city: 'hideout' });
-  assert.equal(row.where, 'Your hideout');
+  const extra = { ...HO(forest, 9, { fee: 100, name: 'Home' }), budget: 1e9, carry: 1000 };
+  const [row] = craft.find(pricing(m, extra), { groups: ['gear'], city: 'hideout:a' });
+  assert.deepEqual([row.where, row.flag], ['Home', 'Your hideout']);
   assert.equal(row.supply, 'Martlock');
   near(assert, row.profit, 9000 * 0.935 - 4800 * (1 - 0.82 / 1.82) - 216 / 5, 0.5);
   near(assert, ledger(row), row.profit, 0.5);
@@ -188,17 +191,9 @@ test('crafting in a hideout: supplied from a city, its own fee, and the material
   const rate = 0.82 / 1.82;
   assert.equal(row.units, Math.floor(Math.min((1000 - each * rate) / (each * (1 - rate)), 1000 / w('T4_MAIN_SWORD'))));
   const where = (budget) => craft.find(pricing(m, { ...extra, budget }), { groups: ['gear'] })[0].where;
-  assert.equal(where(100_000), 'Your hideout', 'the better return wins when silver is the limit');
+  assert.equal(where(100_000), 'Home', 'the better return wins when silver is the limit');
   assert.equal(where(1e9), 'Lymhurst', 'nothing to carry wins when weight is the limit');
-  assert.equal(craft.find(pricing(m, { ...extra, carry: each * 0.99 }), { groups: ['gear'], city: 'hideout' }).length, 0, 'the first craft does not fit');
-});
-
-test('settings: hideout and places are checked', () => {
-  const ok = clean({ hideoutZone: "Deathwisp Bog", hideoutPower: 12, alsoCraftAt: ["Arthur's Rest", 'Atlantis', 'island'] });
-  assert.deepEqual([ok.hideoutZone, ok.hideoutPower, ok.alsoCraftAt], ['Deathwisp Bog', 9, ['island', "Arthur's Rest"]]);
-  assert.equal(clean({ hideoutZone: '<b>' }, ok).hideoutZone, 'Deathwisp Bog');
-  assert.equal(clean({ hideoutZone: '' }, ok).hideoutZone, '');
-  assert.equal(placesFor(pricing(market(), { hideoutZone: 'constructor' }), 'hideout').length, 0);
+  assert.equal(craft.find(pricing(m, { ...extra, carry: each * 0.99 }), { groups: ['gear'], city: 'hideout:a' }).length, 0, 'the first craft does not fit');
 });
 
 test('crafting: an artefact is never returned', () => {

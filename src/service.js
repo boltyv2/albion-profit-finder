@@ -1,14 +1,23 @@
 // Holds the running state: game data, prices, settings, and the clock that keeps them fresh.
+import { Alerts } from './alerts.js';
 import * as gamedata from './gamedata.js';
 import { apiGet, busyFor, LATER, SOON } from './api.js';
 import { CITIES, VERSION } from './config.js';
 import { Books } from './depth.js';
-import { run, VIEWS } from './finders/index.js';
+import { GameLink } from './gamelink.js';
+import * as day from './finders/day.js';
+import { inTime, run, shape, VIEWS } from './finders/index.js';
+import * as nextspec from './finders/nextspec.js';
+import * as trip from './finders/trip.js';
+import { LivePrices } from './live.js';
+import { Log } from './log.js';
 import { Market } from './market.js';
+import { makeable, manual } from './manual.js';
 import { OwnPrices, withOwn } from './own.js';
-import { hideoutSummary } from './places.js';
+import { hideouts, hideoutSummary, islands, islandSummary } from './places.js';
 import { indexGame, Pricing, salesTax } from './pricing.js';
 import * as store from './settings.js';
+import { board } from './specs.js';
 import { findUpdate, short } from './updates.js';
 
 const HOUR = 3_600_000;
@@ -18,6 +27,10 @@ const UPDATE_CHECK_EVERY = 6 * HOUR;
 // How long a page waits for the order books before it shows what it has.
 const PATIENCE = 6000;
 const PATIENCE_OVERVIEW = 12_000;
+// Market pages come in one after another while the player looks around. The lists follow at this pace, and the file more slowly.
+const LIVE_PACE = 1500;
+const LIVE_LISTS = 20_000;
+const LIVE_SAVE = 60_000;
 
 // What the overview shows, in reading order.
 const OVERVIEW = [
@@ -31,12 +44,24 @@ export class Service {
     this.market = null;
     this.settings = store.DEFAULTS;
     this.books = new Books();
+    this.live = new LivePrices();
+    this.books.live = this.live;
+    this.alerts = new Alerts();
+    this.log = new Log();
     this.own = new OwnPrices();
     this.step = { what: 'Starting', done: 0, total: 0 };
     this.error = null;
     this.cache = new Map();
     this.busy = null;
     this.update = null; // A newer version of the program, when there is one.
+    this.link = new GameLink({
+      order: () => this.game?.specs.order || [], onSpecs: (x) => this.takeSpecs(x), onFactor: (x) => this.takeFactor(x),
+      onOrders: (x) => this.takeOrders(x), onTrade: (x) => this.takeTrade(x),
+      onLocked: ({ server }) => { if (server === this.settings.server && this.settings.readMarket) this.seen = { ...this.seen, locked: Date.now() }; },
+      onOdd: (what) => { this.read = { ...this.read, odd: what.length }; console.warn(`Specs that do not fit the game files: ${what.slice(0, 20).join(', ')}`); this.checkGameSoon(); },
+    });
+    this.seen = null; // What came from the market in the game last: { at, city, count, changed }, and when it was `locked`, of an `other` server, `elsewhere` than in a city, or nobody knew `where`.
+    this.read = null; // Whose specs came from the game last: { name, at, count, odd }, and when any of them last `changed`.
   }
 
   async start() {
@@ -48,6 +73,9 @@ export class Service {
       let game = await gamedata.load();
       if (!game) game = await this.buildGame();
       this.game = indexGame(game);
+      const known = (id) => this.game.byId.has(id);
+      await Promise.all([this.alerts.load(known), this.log.load()]);
+      if (this.settings.readGame) this.link.start();
     } catch (err) {
       this.step = null;
       this.error = `Could not get the game files: ${err.message}`;
@@ -57,6 +85,66 @@ export class Service {
     setInterval(() => this.tick(), 20_000).unref();
     this.tick();
     if (Date.now() - Date.parse(this.game.version.builtAt) > GAME_CHECK_EVERY) this.checkGame();
+  }
+
+  /** The specs of the character that is being played, straight from the game. They come again in every zone. */
+  async takeSpecs({ levels: all, ...who }) {
+    const known = new Set(this.game.specs.nodes.map((n) => n.id));
+    const levels = Object.fromEntries(Object.entries(all).filter(([id]) => known.has(id)));
+    const at = Date.now();
+    const before = this.settings.characters.find((x) => x.guid === who.guid);
+    this.read = { ...this.read, id: before?.id, name: before?.name || who.name, at, count: Object.keys(levels).length, odd: 0 };
+    const key = (x) => JSON.stringify(Object.entries(x).sort());
+    if (before && key(before.levels) === key(levels)) { before.readAt = at; await store.save(this.settings); return; }
+    this.read.changed = at;
+    await this.setSettings(store.takeSpecs(this.settings, { ...who, levels }, at));
+    this.read.id = this.settings.characters.find((x) => x.guid === who.guid)?.id;
+  }
+
+  /** The global discount factor of the server that is being played on. One of another server than the prices is not used. */
+  async takeFactor({ factor, server }) {
+    if (server !== this.settings.server) return;
+    const at = Date.now();
+    const { silverFactor, factorRead: last } = this.settings;
+    // It comes in every zone. Once a day is enough to note that it is still the same.
+    if (factor === silverFactor && last?.server === server && at - last.at < 86_400_000) return;
+    if (factor !== silverFactor) this.read = { ...this.read, changed: at };
+    await this.setSettings({ silverFactor: factor, factorRead: { server, at } });
+  }
+
+  /** A page of the market the player has open in the game. */
+  takeOrders({ orders, city, place, server }) {
+    if (!this.settings.readMarket || !this.market) return;
+    const now = Date.now();
+    if (server && server !== this.settings.server) { this.seen = { ...this.seen, other: now }; return; }
+    if (!city) { this.seen = { ...this.seen, [place ? 'elsewhere' : 'where']: now }; return; }
+    const count = this.live.take(this.market, city, orders, now);
+    if (!count) return;
+    const same = this.seen?.city === city && now - this.seen.at < 600_000;
+    this.seen = { at: now, city, count: (same ? this.seen.count : 0) + count, changed: this.seen?.changed || 0 };
+    this.settle ||= setTimeout(() => { this.settle = null; this.pricesChanged(); }, LIVE_PACE).unref();
+  }
+
+  pricesChanged() {
+    const now = Date.now();
+    this.cache.clear();
+    this.alerts.checkPrices(this.game, this.market, this.settings);
+    if (now - this.seen.changed > LIVE_LISTS) this.seen.changed = now;
+    if (now - (this.savedAt || 0) > LIVE_SAVE && !this.busy) { this.savedAt = now; this.market.save().catch(() => {}); }
+  }
+
+  /** A mail about a buy or sell order, opened in the game. */
+  async takeTrade(trade) {
+    if (!this.settings.readTrades || !this.game.byId.has(trade.item)) return;
+    const c = this.game.constants;
+    if (await this.log.take({ ...trade, server: trade.server || this.settings.server }, { tax: salesTax(c, this.settings), setup: c.setupFee })) this.logged = Date.now();
+  }
+
+  /** The game sent something these files have no place for, so there was probably a patch. Looked for once an hour at most. */
+  checkGameSoon() {
+    if (Date.now() - (this.lookedAt || 0) < 3_600_000) return;
+    this.lookedAt = Date.now();
+    this.checkGame();
   }
 
   buildGame() {
@@ -86,6 +174,7 @@ export class Service {
     await market.restore();
     if (market.server !== this.settings.server) return; // Another server was picked meanwhile.
     this.market = market;
+    this.live.clear();
     this.cache.clear();
     this.step = null;
   }
@@ -108,6 +197,7 @@ export class Service {
           await market.loadPrices();
           this.cache.clear();
           await market.save();
+          this.watch(market);
         }
         if (Date.now() - market.historyAt > HISTORY_EVERY) {
           await market.loadHistory();
@@ -125,11 +215,23 @@ export class Service {
     })();
   }
 
+  /** Looks at every alert, after new prices came in. */
+  async watch(market) {
+    if (this.market !== market) return;
+    try {
+      this.alerts.checkPrices(this.game, market, this.settings);
+      await this.alerts.checkPages((view, query) => run(view, query, this.context(Infinity)), this.settings.server);
+    } catch (err) {
+      console.warn(`Alerts: ${err.message}`); // The next round tries again.
+    }
+  }
+
   async setSettings(input) {
     const before = this.settings;
     this.settings = store.clean(input, before);
     await store.save(this.settings);
     this.cache.clear();
+    if (this.settings.readGame !== before.readGame && this.game) this.link[this.settings.readGame ? 'start' : 'stop']();
     if (this.settings.server !== before.server && this.game) {
       await this.openMarket();
       this.tick();
@@ -189,9 +291,12 @@ export class Service {
       own: game ? this.own.list(this.settings.server).length : 0,
       taxes: game ? { sale: salesTax(game.constants, this.settings), setup: game.constants.setupFee } : null,
       cities: CITIES,
+      places: game ? { islands: islands(this.settings), hideouts: hideouts(game, this.settings) } : { islands: [], hideouts: [] },
       waiting: busyFor(LATER),
       version: short(VERSION),
       update: this.update,
+      reader: { status: this.link.doing, read: this.read, market: this.seen, logged: this.logged || 0 },
+      news: this.alerts.news,
     };
   }
 
@@ -216,6 +321,85 @@ export class Service {
     return this.cached(`${view}?${JSON.stringify(query)}`, async () => ({ ...await run(view, query, this.context(until)), wait: busyFor(SOON) }));
   }
 
+  /** One of the plans that do several things at once. `make` gets the context and a way to fetch the order books. */
+  plan(key, make, { wait, ...query }) {
+    const until = this.deadline(wait, PATIENCE_OVERVIEW);
+    return this.cached(`${key}?${JSON.stringify(query)}`, async () => {
+      let error;
+      const ready = async (ids) => {
+        try {
+          return await inTime(this.books.load(this.settings.server, ids), until - Date.now());
+        } catch (err) {
+          error = err.message;
+          return true;
+        }
+      };
+      return { ...await make(this.context(until), query, ready), error, wait: busyFor(SOON) };
+    });
+  }
+
+  trips(query) {
+    return this.plan('trip', async (context, q, ready) => {
+      const { p, trips, ...rest } = await trip.find(context, trip.readTrip(q), ready);
+      const city = (c) => CITIES[c];
+      return {
+        ...rest,
+        trips: trips.map((t) => ({
+          route: t.route.map(city), total: Math.round(t.total), spent: Math.round(t.spent), toll: Math.round(t.toll), loads: t.loads.map((x) => Math.round(x)),
+          goods: t.goods.map((g) => ({ ...shape(this.game, p, g), view: g.to === 0 ? 'flips' : 'trade', stop: city(g.stop) })),
+        })),
+      };
+    }, query);
+  }
+
+  day(query) {
+    return this.plan('day', async (context, q, ready) => {
+      const { p, steps, trips, ...rest } = await day.find(context, day.readDay(q), ready);
+      const place = (c) => (typeof c === 'number' ? CITIES[c] : c);
+      return {
+        ...rest, total: Math.round(rest.total), silver: Math.round(rest.silver), focus: Math.round(rest.focus),
+        steps: steps.map((r) => ({ ...shape(this.game, p, r), view: r.view, query: r.query, fixed: r.fixed })),
+        trips: trips.map((t) => ({ from: place(t.from), to: place(t.to), kg: Math.round(t.kg) })),
+      };
+    }, query);
+  }
+
+  nextSpec(query) {
+    return this.plan('next', async (context, q, ready) => {
+      const { p, specs, ...rest } = await nextspec.find(context, nextspec.readNext(q), ready);
+      const item = (i) => { const it = this.game.items[i]; return { id: it.id, name: it.name, tier: it.tier, ench: it.ench }; };
+      return {
+        ...rest, today: Math.round(rest.today),
+        specs: specs.map((x) => ({
+          id: x.node.id, name: x.node.name, icon: x.node.icon, main: x.node.main, from: x.from, goal: x.goal, gain: Math.round(x.gain), fame: Math.round(x.fame), back: x.back,
+          cost: Math.round(x.cost.cost), days: x.cost.days, worth: Math.round(x.worth), best: { ...item(x.item.i), perFocus: Math.round(x.item.perFocus * 10) / 10 },
+          parts: x.cost.parts.slice(0, 3).map((y) => ({ ...item(y.w.i), how: y.w.how, n: Math.ceil(y.n), each: Math.round(y.w.cost) })),
+        })),
+      };
+    }, query);
+  }
+
+  /** The alerts, with what the page needs to show each. */
+  alertList() {
+    return this.alerts.list.map((a) => {
+      const it = this.game.items[this.game.byId.get(a.item)];
+      return it ? { ...a, name: it.name, tier: it.tier, ench: it.ench, graded: it.q > 1 } : a;
+    });
+  }
+
+  async setAlerts(list) {
+    const ok = await this.alerts.set(list, (id) => this.game.byId.has(id));
+    this.alerts.checkPrices(this.game, this.market, this.settings);
+    return ok;
+  }
+
+  /** What was done and what came of it, with the names of what was traded. */
+  logView() {
+    const v = this.log.view(this.settings.server);
+    const named = (x) => { const it = this.game.items[this.game.byId.get(x.item)]; return it ? { ...x, title: it.name, tier: it.tier, ench: it.ench } : x; };
+    return { ...v, entries: v.entries.map(named), trades: v.trades.map(named) };
+  }
+
   async overview({ wait } = {}) {
     const until = this.deadline(wait, PATIENCE_OVERVIEW);
     return this.cached('overview', async () => {
@@ -230,18 +414,25 @@ export class Service {
     });
   }
 
-  search(text) {
+  /** `made`: only what can be crafted or refined. */
+  search(text, { made } = {}) {
     const words = text.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
     if (!words.length) return [];
     // "8.1" finds tier 8 enchantment 1, so every word can be a name part or a level.
     const hits = [];
+    const only = made ? makeable(this.game) : null;
     for (const it of this.game.items) {
+      if (only && !only.has(it.id)) continue;
       const hay = `${it.name} ${it.tier}.${it.ench} t${it.tier}`.toLowerCase();
       if (words.every((w) => hay.includes(w))) hits.push(it);
       if (hits.length >= 400) break;
     }
     return hits.sort((a, b) => a.name.length - b.name.length || a.tier - b.tier || a.ench - b.ench).slice(0, 40)
       .map((it) => ({ id: it.id, name: it.name, tier: it.tier, ench: it.ench }));
+  }
+
+  manual(id) {
+    return manual(this.context(), id);
   }
 
   item(id) {
@@ -257,7 +448,7 @@ export class Service {
         const s = m.slot(i, c, q);
         cells.push({
           city, q, ask: m.ask[s], askAge: m.ask[s] ? p.age(m.askAt[s]) : null, bid: m.bid[s], bidAge: m.bid[s] ? p.age(m.bidAt[s]) : null,
-          avg: Math.round(m.avg[s]), vol: Math.round(m.vol[s] * 10) / 10, own: ['ask', 'bid', 'avg'].filter((k) => p.mine(k, s) !== undefined),
+          game: ['ask', 'bid'].filter((k) => m.fromGame.has(`${k}${s}`)), avg: Math.round(m.avg[s]), vol: Math.round(m.vol[s] * 10) / 10, own: ['ask', 'bid', 'avg'].filter((k) => p.mine(k, s) !== undefined),
         });
       }
     });
@@ -300,16 +491,20 @@ export class Service {
     });
   }
 
-  /** Every zone a hideout can stand in, and what the player's own one gives. */
-  hideouts() {
+  /** Every zone a hideout can stand in, what the player's own ones give, and what islands are good for in each city. */
+  places() {
+    const { game } = this;
     return {
-      zones: Object.entries(this.game.hideouts).map(([name, z]) => [name, z.what]).sort((a, b) => a[0].localeCompare(b[0])),
-      mine: hideoutSummary({ game: this.game, s: this.settings }),
+      zones: Object.entries(game.hideouts).map(([name, z]) => [name, z.what]).sort((a, b) => a[0].localeCompare(b[0])),
+      gives: Object.fromEntries(hideouts(game, this.settings).filter((x) => x.here).map((x) => [x.id, hideoutSummary(game, x)])),
+      cities: Object.fromEntries(Object.keys(game.cities).map((c) => [c, islandSummary(game, c)])),
+      guildCities: store.islandCities(true),
     };
   }
 
+  /** Every spec that lowers a focus cost, for the page to type the levels in. */
   specs() {
-    return [...new Set(this.game.recipes.filter((r) => r.focus && r.cat).map((r) => r.cat)), 'farming'].sort();
+    return board(this.game);
   }
 }
 

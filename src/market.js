@@ -8,6 +8,9 @@ import { CITIES, DATA_DIR } from './config.js';
 
 const Q = 5;
 const HISTORY_DAYS = 7;
+// Bump when the averages are worked out in another way, so that saved ones are fetched again.
+const HISTORY_FORMAT = 3;
+const ODD = 2.5;
 /** The "seen at" of a price the player typed in: never too old. */
 export const ALWAYS = 0xFFFFFFFF;
 export const minutes = (ms) => Math.floor(ms / 60_000);
@@ -33,6 +36,7 @@ export class Market {
     this.progress = null;
     this.error = null;
     this.own = null; // The player's own prices, on a view made by withOwn.
+    this.fromGame = new Map(); // "ask" or "bid" and the slot, with the minute the player saw it on the market in the game.
   }
 
   static ARRAYS = ['ask', 'askAt', 'bid', 'bidAt', 'avg', 'vol'];
@@ -65,11 +69,19 @@ export class Market {
       const city = CITIES.indexOf(r.city);
       if (i === undefined || city < 0 || !(r.quality >= 1 && r.quality <= Q)) continue;
       const s = this.slot(i, city, r.quality);
-      this.ask[s] = r.sell_price_min || 0;
-      this.askAt[s] = r.sell_price_min ? parseMinute(r.sell_price_min_date) : 0;
-      this.bid[s] = r.buy_price_max || 0;
-      this.bidAt[s] = r.buy_price_max ? parseMinute(r.buy_price_max_date) : 0;
+      this.takePrice('ask', s, r.sell_price_min, r.sell_price_min_date);
+      this.takePrice('bid', s, r.buy_price_max, r.buy_price_max_date);
     }
+  }
+
+  /** A price from the price service. One the player saw in the game stays until there is a newer one, for a day at most. */
+  takePrice(side, s, price, date) {
+    const at = price ? parseMinute(date) : 0;
+    const seen = this.fromGame.get(`${side}${s}`);
+    if (seen > at && minutes(Date.now()) - seen < 1440) return;
+    this.fromGame.delete(`${side}${s}`);
+    this[side][s] = price || 0;
+    this[`${side}At`][s] = at;
   }
 
   async loadHistory() {
@@ -102,15 +114,9 @@ export class Market {
       const i = this.index.get(r.item_id);
       const city = CITIES.indexOf(r.location);
       if (i === undefined || city < 0 || !(r.quality >= 1 && r.quality <= Q)) continue;
-      let sold = 0;
-      let silver = 0;
-      for (const d of r.data) {
-        sold += d.item_count;
-        silver += d.item_count * d.avg_price;
-      }
       const s = this.slot(i, city, r.quality);
-      this.avg[s] = sold ? silver / sold : 0;
-      this.vol[s] = sold / HISTORY_DAYS;
+      this.avg[s] = usualPrice(r.data);
+      this.vol[s] = r.data.reduce((n, d) => n + d.item_count, 0) / HISTORY_DAYS;
     }
   }
 
@@ -130,7 +136,7 @@ export class Market {
 
   async save() {
     const head = Buffer.from(JSON.stringify({
-      key: this.key, pricesAt: this.pricesAt, historyAt: this.historyAt, gold: this.gold, festivities: this.festivities,
+      key: this.key, history: HISTORY_FORMAT, pricesAt: this.pricesAt, historyAt: this.historyAt, gold: this.gold, festivities: this.festivities, fromGame: [...this.fromGame],
     }));
     const size = Buffer.alloc(4);
     size.writeUInt32LE(head.length);
@@ -155,9 +161,10 @@ export class Market {
         at += bytes;
       }
       this.pricesAt = head.pricesAt;
-      this.historyAt = head.historyAt;
+      this.historyAt = head.history === HISTORY_FORMAT ? head.historyAt : 0; // Shown until the new ones are here.
       this.gold = head.gold;
       this.festivities = head.festivities || [];
+      this.fromGame = new Map(head.fromGame);
       return true;
     } catch {
       return false;
@@ -174,6 +181,21 @@ export class Market {
     this.avg[s] = avg;
     this.vol[s] = vol;
   }
+}
+
+/**
+ * What something usually sells for, from the average of each day. Now and then somebody pays a hundred times the price, to hand over silver
+ * or by mistake, and one such sale spoils the average of the day. That only ever makes a day dearer, so the days are held against one from
+ * the cheap end: where a quarter of all sales were made for less. Days far from that are left out.
+ */
+export function usualPrice(days) {
+  const list = days.filter((d) => d.item_count > 0 && d.avg_price > 0).sort((a, b) => a.avg_price - b.avg_price);
+  const total = list.reduce((s, d) => s + d.item_count, 0);
+  if (!total) return 0;
+  let seen = 0;
+  const low = list.find((d) => (seen += d.item_count) >= total / 4).avg_price;
+  const fair = list.filter((d) => d.avg_price <= low * ODD && d.avg_price >= low / ODD);
+  return fair.reduce((s, d) => s + d.item_count * d.avg_price, 0) / fair.reduce((s, d) => s + d.item_count, 0);
 }
 
 /** The festivities endpoint gives .NET ticks: 100 ns steps since year 1. */

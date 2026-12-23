@@ -1,44 +1,74 @@
-// Where things can be made. A city and an island beside it have a market at hand.
+// Where things can be made and grown. A city and an island beside it have a market at hand.
 // A hideout and the three Rests do not, so everything is carried there and back.
-import { CITIES, RESTS } from './config.js';
+import { CITIES, mostLabourers, plotsOf, RESTS } from './config.js';
 import { returnRate } from './pricing.js';
 
 const RISK = 'Getting the materials there and the finished items back crosses full-loot zones. The profit does not include the risk of losing them.';
+const HIDEOUT = 'Your hideout'; // The page has one colour for all of them.
 
-/** The hideout from the settings, or null when its zone is not filled in. */
-export function hideout({ game, s }) {
-  if (!Object.hasOwn(game.hideouts, s.hideoutZone)) return null;
-  const zone = game.hideouts[s.hideoutZone];
-  return {
-    name: 'Your hideout', phrase: 'in your hideout', market: null, bonus: zone, power: game.power[s.hideoutPower - 1], fee: s.hideoutFee, note: RISK,
-  };
+/** Gives every place a name of its own: the player's, or one from where it is. A second one with the same name gets a number. */
+function named(list, plain) {
+  const taken = new Set();
+  return list.map((x) => {
+    const base = x.name || plain(x);
+    let name = base;
+    for (let k = 2; taken.has(name.toLowerCase()); k++) name = `${base} ${k}`;
+    taken.add(name.toLowerCase());
+    return { ...x, name };
+  });
 }
 
-/** The places one search looks at. `pick` is a city, "hideout", "island", a Rest, or "any" for all the player uses. */
+/** The player's islands. `here` is false while their city is switched off. */
+export const islands = (s) => named(s.islands, (x) => (x.guild ? `${x.city} guild island` : `${x.city} island`))
+  .map((x) => ({ ...x, pick: `island:${x.id}`, flag: x.city, plots: plotsOf(x), most: mostLabourers(x), here: s.cities.includes(x.city) }));
+
+/** The player's hideouts. `here` is false until their zone is one the game knows. */
+export const hideouts = (game, s) => named(s.hideouts, (x) => x.zone || 'New hideout')
+  .map((x) => ({ ...x, pick: `hideout:${x.id}`, flag: HIDEOUT, here: Object.hasOwn(game.hideouts, x.zone) }));
+
+// An island keeps the specialties of its city, but not the bonus every city gives.
+const islandBonus = (game, city) => ({ ...game.cities[city], refining: 0, crafting: 0 });
+
+/** The places one search looks at. `pick` is a city, one of the player's own places, a Rest, "island" for one in any city, or "any". */
 export function placesFor(p, pick = 'any') {
   const { game, s } = p;
-  const wanted = (id) => pick === id || (pick === 'any' && s.alsoCraftAt.includes(id));
+  const wanted = (x) => pick === x.pick || (pick === 'any' && x.craft);
   const out = [];
   for (const c of p.cities) {
     const city = CITIES[c];
-    if (pick === 'any' || pick === city) {
-      out.push({ name: city, phrase: `in ${city}`, market: c, bonus: game.cities[city], fee: s.stationFee });
-    }
-    // An island keeps the specialties of its city, but not the bonus every city gives.
-    if (wanted('island') && ['best', city].includes(s.islandCity)) {
-      out.push({
-        name: `Island by ${city}`, phrase: `on your island by ${city}`, market: c, bonus: { ...game.cities[city], refining: 0, crafting: 0 }, fee: s.islandFee,
-      });
-    }
+    if (pick === 'any' || pick === city) out.push({ name: city, flag: city, phrase: `in ${city}`, market: c, bonus: game.cities[city], fee: s.stationFee });
+    if (pick === 'island') out.push({ name: `Island by ${city}`, flag: city, phrase: `on an island by ${city}`, market: c, bonus: islandBonus(game, city), fee: s.stationFee });
+  }
+  for (const x of islands(s)) {
+    if (x.here && wanted(x)) out.push({ name: x.name, flag: x.flag, phrase: `on ${x.name}`, market: CITIES.indexOf(x.city), bonus: islandBonus(game, x.city), fee: x.fee });
   }
   for (const rest of RESTS) {
-    if (wanted(rest) && game.rests[rest]) {
-      out.push({ name: rest, phrase: `at ${rest}`, market: null, bonus: game.rests[rest], fee: s.stationFee, note: RISK });
+    if ((pick === rest || (pick === 'any' && s.alsoCraftAt.includes(rest))) && game.rests[rest]) {
+      out.push({ name: rest, flag: rest, phrase: `at ${rest}`, market: null, bonus: game.rests[rest], fee: s.stationFee, note: RISK });
     }
   }
-  const mine = pick === 'any' || pick === 'hideout' ? hideout(p) : null;
-  if (mine) out.push(mine);
+  for (const x of hideouts(game, s)) if (x.here && wanted(x)) out.push(hideoutSpot(game, x));
   return out;
+}
+
+const hideoutSpot = (game, x) => ({
+  name: x.name, flag: x.flag, phrase: `in ${x.name}`, market: null, bonus: game.hideouts[x.zone], power: game.power[x.power - 1], fee: x.fee, note: RISK,
+});
+
+/**
+ * Where to farm or keep labourers; `what` is 'farm' or 'labourers', and says how many places an island has for it.
+ * A city as `pick`, or no island in the list, gives one plot or labourer beside each city.
+ */
+export function grounds(p, what, pick = 'any') {
+  const mine = islands(p.s).filter((x) => x.here && x[what] > 0 && (pick === 'any' || pick === x.pick));
+  if (mine.length || pick.includes(':')) {
+    return mine.map((x) => ({
+      id: x.pick, name: x.name, flag: x.flag, city: CITIES.indexOf(x.city), bonus: p.game.cities[x.city], places: x[what], yield: x.yield, mine: true,
+    }));
+  }
+  return p.cities.filter((c) => pick === 'any' || CITIES[c] === pick).map((c) => ({
+    id: CITIES[c], name: CITIES[c], flag: CITIES[c], city: c, bonus: p.game.cities[CITIES[c]], places: 1, yield: p.s.labourYield, mine: false,
+  }));
 }
 
 /** The production bonuses a place gives. The power level of a hideout counts for crafting only. */
@@ -54,10 +84,9 @@ export function bonusAt(at, group, cat) {
 
 const RAW = ['ore', 'wood', 'fiber', 'hide', 'rock'];
 
-/** What the hideout in the settings gives back, for the settings page. */
-export function hideoutSummary(p) {
-  const at = hideout(p);
-  if (!at) return null;
+/** What one of the player's hideouts gives back, for the page where they are filled in. */
+export function hideoutSummary(game, x) {
+  const at = hideoutSpot(game, x);
   const rate = (group, cat) => {
     const b = bonusAt(at, group, cat);
     return returnRate(b.base + b.specialty + b.power);
@@ -66,7 +95,17 @@ export function hideoutSummary(p) {
   const special = cats.filter((c) => !RAW.includes(c));
   const resource = cats.find((c) => RAW.includes(c)) || null;
   return {
-    zone: p.s.hideoutZone, what: at.bonus.what, special, specialRate: rate('gear', special[0]), otherRate: rate('gear', null),
+    what: at.bonus.what, special, specialRate: rate('gear', special[0]), otherRate: rate('gear', null),
     refiningRate: rate('refining', null), resource, resourceRate: resource ? rate('refining', resource) : null,
+  };
+}
+
+/** What the islands beside a city are good for. */
+export function islandSummary(game, city) {
+  const { farm, cats } = game.cities[city];
+  const grown = (id) => game.farm.find((f) => f.id === id);
+  return {
+    farm: Object.entries(farm).filter(([id]) => grown(id)).map(([id, bonus]) => ({ name: game.items[game.byId.get(grown(id).gives)].name, bonus })),
+    craft: Object.keys(cats).filter((c) => !RAW.includes(c)), refine: Object.keys(cats).filter((c) => RAW.includes(c)),
   };
 }

@@ -5,6 +5,7 @@ import { Pricing } from '../pricing.js';
 import * as craft from './craft.js';
 import * as farm from './farm.js';
 import * as flips from './flips.js';
+import * as gather from './gather.js';
 import * as labour from './labour.js';
 import * as meld from './meld.js';
 import * as trade from './trade.js';
@@ -19,6 +20,7 @@ export const VIEWS = {
   food: { finder: craft, options: { groups: ['food'] }, minVol: 1, checked: true },
   transmute: { finder: transmute, options: {}, minVol: 1, checked: true },
   meld: { finder: meld, options: { losing: false }, minVol: 0, checked: true },
+  gather: { finder: gather, options: {}, minVol: 1, checked: true },
   farm: { finder: farm, options: {}, minVol: 1 },
   labour: { finder: labour, options: {}, minVol: 0 },
 };
@@ -26,20 +28,24 @@ export const VIEWS = {
 // Allowed values for what the page can ask for. Anything else is ignored.
 const CHOICES = {
   buy: ['now', 'order'], sell: ['any', 'now', 'order'], sellWhere: ['any', 'city', 'bm', 'nobm'], buyWhere: ['city', 'any'],
-  route: ['any', 'travel', 'same'], city: ['any', ...CITIES.slice(1), 'hideout', 'island', ...RESTS],
+  route: ['any', 'travel', 'same'], city: ['any', ...CITIES.slice(1), 'island', ...RESTS],
 };
+// One of the player's own places. One that is not in their list finds nothing.
+const MINE = /^(hideout|island):[a-z0-9]{1,12}$/;
 const SORTS = {
   total: (r) => r.total, profit: (r) => r.profit, roi: (r) => r.roi, perFocus: (r) => r.perFocus || 0, vol: (r) => r.vol ?? Infinity,
-  age: (r) => -r.age, cost: (r) => -r.cost,
+  age: (r) => -r.age, cost: (r) => -r.cost, perKg: (r) => r.perKg || 0,
 };
 const CHECK_TOP = 120;
 
 export function readQuery(view, q) {
   const options = { ...VIEWS[view].options };
   for (const [k, allowed] of Object.entries(CHOICES)) if (allowed.includes(q[k])) options[k] = q[k];
+  if (MINE.test(q.city)) options.city = q.city;
   if (q.focus === '1') options.focus = true;
   if (q.enchant === '0') options.enchant = false;
   if (q.losing === '1') options.losing = true;
+  for (const k of ['quality', 'journals']) if (q[k] === '0') options[k] = false;
   if (q.tax === '0') options.tax = false;
   const n = (k, fallback) => (q[k] !== undefined && q[k] !== '' && Number.isFinite(Number(q[k])) ? Number(q[k]) : fallback);
   const list = (k) => (q[k] ? String(q[k]).split(',').map(Number).filter(Number.isInteger) : null);
@@ -54,7 +60,7 @@ export function readQuery(view, q) {
 }
 
 /** Waits for something, but not longer than this many milliseconds. Says whether it was in time. */
-async function inTime(job, ms) {
+export async function inTime(job, ms) {
   if (ms === Infinity) return job.then(() => true);
   let timer;
   const late = new Promise((r) => { timer = setTimeout(r, Math.max(0, ms), false); });
@@ -75,6 +81,12 @@ export async function run(view, query, { game, market, settings, books, now, unt
   const v = VIEWS[view];
   const p = new Pricing(game, market, settings, { maxAgeHours: q.maxAgeHours, now, taxed: q.options.tax !== false });
   let rows = v.finder.find(p, q.options).filter((r) => (!q.key || keyOf(game, r) === q.key) && keep(game, r, q));
+  let plan;
+  if (v.finder.plan) {
+    if (!q.key) plan = v.finder.plan(p, rows, q.options, q.shop);
+    rows = bestOfEach(rows);
+    for (const r of plan || []) { r.roi = r.cost > 0 ? r.profit / r.cost : 0; r.age = p.age(r.at); }
+  }
   for (const r of rows) r.roi = r.cost > 0 ? r.profit / r.cost : 0;
   for (const r of rows) r.age = p.age(r.at);
   const by = (a, b) => SORTS[q.sort](b) - SORTS[q.sort](a) || b.total - a.total;
@@ -101,7 +113,14 @@ export async function run(view, query, { game, market, settings, books, now, unt
   const seen = new Set();
   rows = rows.map((r) => shape(game, p, r)).filter((r) => !seen.has(r.key) && seen.add(r.key));
   rows = rows.slice(0, q.limit);
-  return { found, error, pending: ready ? 0 : rows.filter((r) => r.unchecked).length, rows };
+  return { found, error, pending: ready ? 0 : rows.filter((r) => r.unchecked).length, rows, plan: plan?.length ? plan.map((r) => shape(game, p, r)) : undefined };
+}
+
+/** The best island for each crop or journal. */
+function bestOfEach(rows) {
+  const best = new Map();
+  for (const r of rows) if (!(best.get(r.key)?.total >= r.total)) best.set(r.key, r);
+  return [...best.values()];
 }
 
 const keyOf = (game, r) => r.key || `${game.items[r.i].id}-${r.q}`;
@@ -120,18 +139,19 @@ function keep(game, r, q) {
   return !(q.minRoi && r.profit / r.cost < q.minRoi);
 }
 
-function shape(game, p, r) {
+/** A result the way the page gets it: whole names, rounded silver, and no more than it shows. */
+export function shape(game, p, r) {
   const it = game.items[r.i];
   const silver = (x) => (x === undefined ? undefined : Math.round(x * 100) / 100);
   const ref = ({ i, city, ...x }) => ({ ...x, id: game.items[i].id, name: game.items[i].name, graded: game.items[i].q > 1, city: city === null ? '' : CITIES[city] });
   const listing = (b) => { const i = game.byId.get(b.id); return ref(p.ref({ side: 'ask', city: b.city, q: b.q, price: p.m.ask[p.m.slot(i, b.city, b.q)] }, i)); };
   return {
     key: keyOf(game, r), id: it.id, name: r.name || it.name, tier: it.tier, ench: it.ench, q: r.q, maxQ: it.q, shop: it.shop,
-    from: r.where || (r.from >= 0 ? CITIES[r.from] : null), phrase: r.phrase, supply: r.supply, to: r.to >= 0 ? CITIES[r.to] : null, how: r.how, tag: r.tag || '', note: r.note || '',
+    from: r.where || (r.from >= 0 ? CITIES[r.from] : null), flag: r.flag, phrase: r.phrase, supply: r.supply, to: r.to >= 0 ? CITIES[r.to] : null, how: r.how, tag: r.tag || '', note: r.note || '',
     cost: silver(r.cost), gross: silver(r.gross), price: silver(r.plan?.sale.relist ? r.gross : r.plan?.sale.price), net: silver(r.net), profit: silver(r.profit), roi: Math.round(r.roi * 1e4) / 1e4,
     units: r.units, total: Math.round(r.total), age: r.age, vol: Number.isFinite(r.vol) ? Math.round(r.vol * 10) / 10 : null,
-    makes: r.makes, perFocus: silver(r.perFocus), focusCost: silver(r.focusCost), days: r.days, checked: r.checked ?? null, unchecked: r.unchecked, sellDown: r.sellDown,
-    buys: r.buys?.map((b) => ({ ...b, city: CITIES[b.city], name: game.items[game.byId.get(b.id)].name, ref: listing(b) })),
+    makes: r.makes, load: r.load, perKg: silver(r.perKg), perFocus: silver(r.perFocus), focusCost: silver(r.focusCost), focused: r.focused, days: r.days, ground: r.ground?.id, places: r.ground?.mine ? r.ground.places : undefined, checked: r.checked ?? null, unchecked: r.unchecked, sellDown: r.sellDown,
+    journals: r.journals, buys: r.buys?.map((b) => ({ ...b, city: CITIES[b.city], name: game.items[game.byId.get(b.id)].name, ref: listing(b) })),
     spent: silver(r.spent), earned: silver(r.earned), lines: r.lines(r.actual).map((l) => ({ ...l, silver: silver(l.silver), ref: l.ref && ref(l.ref) })),
   };
 }

@@ -24,6 +24,7 @@ export const CITIES = [
 ];
 export const BLACK_MARKET = 0;
 export const cityIndex = (name) => CITIES.indexOf(name);
+export const CAERLEON = cityIndex('Caerleon');
 
 // Cluster ids the game files use for each city.
 export const CLUSTER_CITY = {
@@ -31,4 +32,16 @@ export const CLUSTER_CITY = {
   4000: 'Fort Sterling', 3003: 'Caerleon', 5000: 'Brecilien',
 };
 export const CLUSTER_REST = { 4300: "Arthur's Rest", 1012: "Merlyn's Rest", '0008': "Morgana's Rest" };
+// The marketplace of a city is a place of its own. The one in the middle of Caerleon is the Black Market.
+export const CLUSTER_MARKET = {
+  '0007': 'Thetford', 1002: 'Lymhurst', 2004: 'Bridgewatch', 3008: 'Martlock', 4002: 'Fort Sterling', 5003: 'Brecilien',
+  3005: 'Caerleon', '3013-Auction2': 'Caerleon', 3003: 'Black Market',
+};
+// Plots by level, from the game's own upgrade texts. An island of your own has multipurpose plots, which take farms too.
+// A guild island only has building plots, and a farm cannot stand on those. The small plots are not counted.
+const PLOTS = { own: [1, 3, 6, 9, 12, 16], guild: [4, 7, 10, 13, 16, 20] };
+export const plotsOf = (island) => (island.guild ? PLOTS.guild : PLOTS.own)[island.level - 1];
+/** The most labourers there is room for: three in a house on every plot, and fifteen in the guild hall. */
+export const mostLabourers = (island) => (island.guild ? 15 + 3 * (plotsOf(island) - 1) : 3 * plotsOf(island));
+
 export const RESTS = ["Arthur's Rest", "Merlyn's Rest", "Morgana's Rest"];

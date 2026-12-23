@@ -28,26 +28,27 @@ export function find(p, { enchant = true, only = false, sell = 'now', sellWhere 
       const t = game.byId.get(path.id);
       if (t === undefined) continue;
       let best = null;
-      for (const c of p.cities) {
-        // Runes, souls and relics: whichever is cheaper, on the spot or in Caerleon on the way.
+      // Runes, souls and relics come from the same city, or from Caerleon when that is on the way.
+      for (const [c, passing] of p.cities.flatMap((x) => (path.res.length && x !== caerleon ? [[x, false], [x, true]] : [[x, false]]))) {
         let extra = 0;
         let oldest = p.now;
         const mats = [];
         for (const [rid, n] of path.res) {
           const r = game.byId.get(rid);
           const a = p.buy(r, c);
-          const b = p.buy(r, caerleon);
+          const b = passing ? p.buy(r, caerleon) : null;
           const pick = !a ? b : !b ? a : a.cost <= b.cost ? a : b;
           if (!pick) { extra = NaN; break; }
           extra += pick.cost * n;
           oldest = Math.min(oldest, pick.at);
           mats.push({ pick, rid, n });
         }
-        if (Number.isNaN(extra)) continue;
+        if (Number.isNaN(extra) || (passing && mats.every((x) => x.pick.city === c))) continue;
         for (let q = 1; q <= it.q; q++) {
           const s = m.slot(i, c, q);
           if (!p.fresh(m.askAt[s])) continue;
-          const out = p.bestSell(t, { how: sell, where: sellWhere, city: c, q });
+          const ways = p.waysToSell(t, { how: sell, where: sellWhere, city: c, q, from: c });
+          const out = passing ? ways.find((w) => w.city === BLACK_MARKET || w.city === caerleon) : ways[0];
           if (!out) continue;
           const cost = m.ask[s] + extra;
           const profit = out.net - cost;
@@ -61,10 +62,11 @@ export function find(p, { enchant = true, only = false, sell = 'now', sellWhere 
             tag: path.res.length ? `Enchant from .${it.ench}` : '',
             plan: {
               needs: [{ id: it.id, city: c, q, n: 1 }, ...mats.map((x) => ({ id: x.rid, city: x.pick.city, q: 1, n: x.n }))], fixed: 0,
-              sale: { id: path.id, city: out.city, q, how: out.how, n: 1, net: out.net, price: out.price },
+              sale: { id: path.id, city: out.city, q, how: out.how, n: 1, net: out.net, price: out.price, safe: out.safe },
               // Buy orders say themselves how many they take, so only weight counts there.
               cap: p.cap({ weight: it.w, moved, vol: out.how === 'now' ? Infinity : out.vol }),
             },
+            hauls: [{ from: c, to: out.city, kg: it.w }],
             buyPrice: m.ask[s], out, mats, source: i,
           };
         }

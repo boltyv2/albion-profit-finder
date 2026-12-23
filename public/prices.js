@@ -1,10 +1,9 @@
 import { ageEl, get, h, level, pic, post, QUALITY, seg, silver, small, stop } from './dom.js';
 import { editable, what } from './edit.js';
-import { PAGES } from './views.js';
 
 export async function prices(main, id, app) {
   const body = h('div');
-  main.replaceChildren(h('h1', {}, pic(PAGES.prices.icon), 'Item prices'), h('p', { class: 'intro' }, 'Every city side by side, with the last 30 days of sales. Add a level to narrow it down, such as “broadsword 6.1”. Double-click a price to use your own on every page.'), searchBox(), body);
+  main.replaceChildren(h('h1', {}, 'Item prices'), h('p', { class: 'intro' }, 'Every city side by side, with the last 30 days of sales. Add a level to narrow it down, such as “broadsword 6.1”. Double-click a price to use your own on every page.'), searchBox(), body);
   if (!app.state.ready) { body.replaceChildren(h('p', { class: 'intro' }, 'Prices are on their way.')); return; }
   try {
     if (id) await one(body, id, app);
@@ -14,21 +13,22 @@ export async function prices(main, id, app) {
   }
 }
 
-function searchBox() {
+/** Finds an item by name and level. `to` is the page a hit opens; `made` leaves out what has no recipe. */
+export function searchBox({ to = 'prices', text: hint = 'Find an item', made = false } = {}) {
   const hits = h('div', { class: 'hits', hidden: true });
   let wait;
   let latest = 0;
   const input = h('input', {
-    class: 'field', type: 'search', placeholder: 'Find an item', 'aria-label': 'Find an item',
+    class: 'field', type: 'search', placeholder: hint, 'aria-label': hint,
     oninput: () => {
       clearTimeout(wait);
       wait = setTimeout(async () => {
         const mine = ++latest;
         const text = input.value.trim();
-        const found = text.length > 1 ? await get(`/api/search?text=${encodeURIComponent(text)}`).catch(() => []) : [];
+        const found = text.length > 1 ? await get(`/api/search?text=${encodeURIComponent(text)}${made ? '&made=1' : ''}`).catch(() => []) : [];
         if (mine !== latest) return;
         hits.hidden = text.length < 2;
-        hits.replaceChildren(...(found.length ? found.map((x) => h('a', { href: `#prices/${encodeURIComponent(x.id)}` }, pic(x.id), x.name, level(x.tier, x.ench))) : [h('p', { class: 'dim' }, 'No item has that name.')]));
+        hits.replaceChildren(...(found.length ? found.map((x) => h('a', { href: `#${to}/${encodeURIComponent(x.id)}` }, pic(x.id), x.name, level(x.tier, x.ench))) : [h('p', { class: 'dim' }, 'No item has that name.')]));
       }, 150);
     },
     onkeydown: (e) => {
@@ -139,6 +139,7 @@ async function one(body, id, app) {
       h('label', { class: 'check' }, h('input', {
         type: 'checkbox', checked: taxed, onchange: (e) => { taxed = e.target.checked; app.filters.prices = { tax: taxed }; app.keepFilters(); draw({ chart: false }); },
       }), app.taxLabel()),
+      h('a', { class: 'btn', href: `#alerts/${encodeURIComponent(id)}` }, 'Set a price alert'),
       it.siblings.length > 1 ? h('div', { class: 'seg', role: 'group', 'aria-label': 'Enchantment' }, it.siblings.map((s) => h('button', {
         type: 'button', class: `e${/@(\d)$/.exec(s)?.[1] || 0}`, 'aria-pressed': String(s === id), onclick: () => { location.hash = `prices/${encodeURIComponent(s)}`; },
       }, `.${/@(\d)$/.exec(s)?.[1] || 0}`))) : null,
@@ -147,7 +148,7 @@ async function one(body, id, app) {
   draw();
 }
 
-const seen = (c, side) => (c.own.includes(side) ? h('span', { class: 'mine' }, 'yours') : c[side] ? ageEl(c[`${side}Age`]) : '');
+const seen = (c, side) => (c.own.includes(side) ? h('span', { class: 'mine' }, 'yours') : c[side] ? h('span', { title: c.game?.includes(side) ? 'You saw this one in the game' : null }, ageEl(c[`${side}Age`]), c.game?.includes(side) ? h('small', {}, 'by you') : null) : '');
 
 const W = 900;
 const LEFT = 78;

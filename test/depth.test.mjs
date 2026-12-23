@@ -145,9 +145,8 @@ test('festivity times are read from .NET ticks', () => {
 
 test('settings: bad values are ignored or limited', () => {
   assert.deepEqual(clean({ server: '__proto__', premium: 'yes', budget: 'x', cities: ['Nowhere'] }), DEFAULTS);
-  const s = clean({ server: 'asia', marketShare: 900, cities: ['Martlock', 'Black Market'], specs: { sword: '1200', 'x y': 3, axe: -4 } });
+  const s = clean({ server: 'asia', marketShare: 900, cities: ['Martlock', 'Black Market'] });
   assert.equal(s.server, 'asia');
   assert.equal(s.marketShare, 100);
   assert.deepEqual(s.cities, ['Martlock']);
-  assert.deepEqual(s.specs, { sword: 1200 });
 });

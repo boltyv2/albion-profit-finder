@@ -1,6 +1,6 @@
 // Melding fragments into a random artefact, for every choice at the Artifact Foundry: tier, fragment and class.
 // The profit is an average over many melds.
-import { pct, place, round, taxLines } from '../pricing.js';
+import { lossLines, pct, place, round, taxLines } from '../pricing.js';
 
 export const maxAgeHours = 24;
 
@@ -42,7 +42,7 @@ export function find(p, { buy = 'now', sell = 'order', sellWhere = 'any', city =
       const pool = [];
       for (const [id, chance] of meld.pool) {
         const i = game.byId.get(id);
-        const out = p.bestSell(i, { how: sell, where: sellWhere, city: c });
+        const out = p.bestSell(i, { how: sell, where: sellWhere, city: c, from: c });
         pool.push({ i, chance, out });
         if (!out) continue; // Counted as worth nothing, so a missing price never makes a meld look better.
         known++;
@@ -75,7 +75,7 @@ export function find(p, { buy = 'now', sell = 'order', sellWhere = 'any', city =
             note: x.out ? `Sells for ${Math.round(x.out.price).toLocaleString('en-US')} in ${place(x.out.city)}` : 'No known price',
             silver: x.out ? x.out.price * x.chance : 0, ref: x.out ? p.ref(x.out, x.i) : undefined,
           })),
-          ...taxLines(p, pool.filter((x) => x.out).map((x) => ({ how: x.out.how, silver: x.out.price * x.chance }))),
+          ...[taxLines, lossLines].flatMap((of) => of(p, pool.filter((x) => x.out).map((x) => ({ how: x.out.how, silver: x.out.price * x.chance, safe: x.out.safe })))),
           { text: `${pct(pays)} of melds give an artefact worth more than the fragments`, silver: 0 },
           ...(vol ? [{ text: `About ${round(vol)} of these artefacts sell a day`, silver: 0 }] : []),
         ],

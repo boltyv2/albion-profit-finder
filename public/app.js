@@ -1,8 +1,18 @@
 import { about, ageEl, age, amount, get, h, level, percent, pic, post, QUALITY, rate, seg, silver, small, stop, toast } from './dom.js';
+import { alertsPage, watchPage } from './alerts.js';
 import { closeEditor, editable, editing, pricesIn } from './edit.js';
+import { seenLine } from './game.js';
+import { line as lineIcon } from './icons.js';
+import { doing, logPage } from './log.js';
+import { manualPage } from './manual.js';
+import { tellNews } from './news.js';
+import { nextPage } from './nextspec.js';
+import { placesPage } from './places.js';
+import { dayPage, tripPage } from './plans.js';
 import { prices } from './prices.js';
 import { settingsPage } from './settings.js';
-import { category, COLUMNS, DOWNLOAD, FEES, PAGES, RESTS, VIEWS } from './views.js';
+import { characterMenu, charactersOf, specsPage } from './specs.js';
+import { category, COLUMNS, DOWNLOAD, PAGES, RESTS, VIEWS } from './views.js';
 
 const $ = (id) => document.getElementById(id);
 const main = $('main');
@@ -22,8 +32,9 @@ function saveFilters() {
 }
 const route = () => {
   const [name, ...rest] = decodeURIComponent(location.hash.slice(1)).split('/');
-  return { name: VIEWS[name] || ['prices', 'settings'].includes(name) ? name : 'overview', arg: rest.join('/') };
+  return { name: VIEWS[name] || Object.hasOwn(PAGES, name) ? name : 'overview', arg: rest.join('/') };
 };
+const defOf = (name) => VIEWS[name] || PAGES[name];
 
 /* ---------- Top bar and navigation ---------- */
 
@@ -45,7 +56,7 @@ function buildTop() {
     h('label', {}, h('input', { type: 'checkbox', checked: s.premium, onchange: (e) => saveSettings({ premium: e.target.checked }) }), 'Premium'),
     h('span', { class: 'spacer' }),
     h('div', { class: 'fresh', id: 'fresh' }),
-    h('button', { class: 'btn main-btn', id: 'refresh', type: 'button', onclick: async () => { app.state = await post('/api/refresh', {}); drawFresh(); setTimeout(poll, 400); } }, 'Refresh prices'),
+    h('button', { class: 'btn', id: 'refresh', type: 'button', title: 'Refresh prices', 'aria-label': 'Refresh prices', onclick: async () => { app.state = await post('/api/refresh', {}); drawFresh(); setTimeout(poll, 400); } }, lineIcon('refresh'), h('span', {}, 'Refresh prices')),
     h('div', { class: 'update', id: 'update', role: 'status', hidden: true }),
   );
   drawFresh();
@@ -87,7 +98,7 @@ function drawFresh() {
     const min = Math.floor((state.now - state.pricesAt) / 60_000);
     box.replaceChildren(
       state.gold ? h('span', { class: 'gold' }, 'Gold ', h('span', { class: 'num' }, silver(state.gold.price))) : '',
-      state.pricesAt ? `Prices fetched ${min < 1 ? 'just now' : `${age(min)} ago`}` : 'No prices yet',
+      seenLine(state) || (state.pricesAt ? `Prices fetched ${min < 1 ? 'just now' : `${age(min)} ago`}` : 'No prices yet'),
     );
   }
 }
@@ -95,22 +106,25 @@ function drawFresh() {
 function drawNav() {
   const here = route().name;
   const link = (name) => {
-    const v = VIEWS[name] || PAGES[name];
-    return h('a', { href: `#${name}`, 'aria-current': here === name ? 'page' : null, 'data-group': v.group }, pic(v.icon), v.name);
+    const v = defOf(name);
+    return h('a', { href: `#${name}`, 'aria-current': here === name ? 'page' : null, 'data-group': v.group }, lineIcon(name), v.name);
   };
   const groups = {};
   for (const [k, v] of Object.entries(VIEWS)) (groups[v.group] ??= []).push(link(k));
-  groups.Trade.push(link('prices'));
+  groups.Trade.push(link('trip'), link('prices'));
+  groups.Make.push(link('manual'));
+  groups.Island.push(link('places'));
+  groups.Personal = ['specs', 'next', 'log', 'alerts'].map(link);
   $('nav').replaceChildren(
-    link('overview'),
-    ...Object.entries(groups).flatMap(([g, links]) => [h('h2', { 'data-group': g }, g), ...links]),
-    h('h2', { 'data-group': 'Program' }, 'Program'), link('settings'),
+    link('overview'), link('day'),
+    ...Object.entries(groups).flatMap(([g, links]) => [h('h2', {}, g), ...links]),
+    h('h2', {}, 'Program'), link('settings'),
   );
 }
 
 export async function saveSettings(change, redraw = draw) {
   try {
-    app.state = await post('/api/settings', { ...app.state.settings, ...change });
+    app.state = await post('/api/settings', change); // Only what changed: the program may have read new specs meanwhile.
     toast('Saved');
     drawFresh();
     if (route().name !== 'settings') redraw();
@@ -124,11 +138,13 @@ export async function saveSettings(change, redraw = draw) {
 
 const valuesFor = (view) => {
   const out = {};
-  for (const f of VIEWS[view].filters) out[f.key] = f.value ?? '';
+  for (const f of defOf(view).filters) if (f.type !== 'setting') out[f.key] = f.value ?? '';
   Object.assign(out, app.filters[view]);
-  if (out.city === 'hideout' && !app.state.settings.hideoutZone) out.city = ''; // Chosen before the hideout was removed.
+  // Chosen before that place was removed or switched off. "An island in any city" is for those without one of their own.
+  if (/^hideout|^island:/.test(out.city || '') && !myPlaces().some((x) => x.pick === out.city)) out.city = '';
+  if (out.city === 'island' && app.state.places.islands.length) out.city = '';
   const { cities } = app.state.settings;
-  for (const key of ['city', 'from', 'to']) if (app.state.cities.includes(out[key]) && !cities.includes(out[key])) out[key] = ''; // Chosen before the city was left out.
+  for (const key of ['city', 'from', 'to', 'start']) if (app.state.cities.includes(out[key]) && !cities.includes(out[key])) out[key] = ''; // Chosen before the city was left out.
   return out;
 };
 
@@ -155,36 +171,60 @@ function cityBar(redraw) {
   return box;
 }
 
-/** Whether a fee matters for the place that is picked. Without one, every place that is compared counts. */
-function feeMatters(key, place) {
-  const { hideoutZone, alsoCraftAt } = app.state.settings;
-  if (key === 'hideoutFee') return place ? place === 'hideout' : !!hideoutZone;
-  if (key === 'islandFee') return place ? place === 'island' : alsoCraftAt.includes('island');
-  return !['hideout', 'island'].includes(place);
+/** The player's own islands and hideouts that can be used right now. */
+const myPlaces = () => [...app.state.places.islands, ...app.state.places.hideouts].filter((x) => x.here);
+
+/** The station fees of a page, each with the places it is for. They are settings, so every page shares them. */
+function feesOf(f) {
+  const s = () => app.state.settings;
+  const own = (kind) => app.state.places[kind].filter((x) => x.here).map((x) => ({
+    label: `Fee ${kind === 'islands' ? 'on' : 'in'} ${x.name}`, value: () => s()[kind].find((y) => y.id === x.id)?.fee ?? 0,
+    change: (fee) => ({ [kind]: s()[kind].map((y) => (y.id === x.id ? { ...y, fee } : y)) }), matters: (pick) => (pick ? pick === x.pick : x.craft),
+  }));
+  const station = { label: 'Station fee per 100 nutrition', value: () => s().stationFee, change: (stationFee) => ({ stationFee }), matters: (pick) => !String(pick).includes(':') };
+  return f.type === 'place' ? [station, ...own('islands'), ...own('hideouts')] : [station];
 }
 
-function feeBox(key, onchange) {
+/** A box for a setting that belongs to the page. `help` explains it when it is pointed at. */
+function feeBox(fee, onchange) {
   let wait;
   const commit = async (el) => {
     clearTimeout(wait);
-    if (el.value !== '' && Number(el.value) !== app.state.settings[key]) await saveSettings({ [key]: Number(el.value) }, onchange);
+    if (el.value !== '' && Number(el.value) !== fee.value()) await saveSettings(fee.change(Number(el.value)), onchange);
   };
-  return h('label', {}, FEES[key], h('input', {
-    class: 'field small num', type: 'number', min: 0, step: 'any', value: app.state.settings[key],
+  return h('label', { title: fee.help }, fee.label, h('input', {
+    class: 'field small num', type: 'number', min: 0, step: 'any', value: fee.value(),
     oninput: (e) => { const el = e.target; clearTimeout(wait); wait = setTimeout(() => commit(el), 600); },
-    onchange: async (e) => { const el = e.target; await commit(el); el.value = app.state.settings[key]; },
+    onchange: async (e) => { const el = e.target; await commit(el); el.value = fee.value(); },
   }));
 }
 
+/**
+ * The filters of a page: what to look for, then tiers and ticks, then the limits. Three limits or more are folded away
+ * behind a sentence that says what each is set to.
+ */
 function filterBar(view, onchange) {
   const now = valuesFor(view);
   const fees = new Map();
-  const showFees = () => { for (const [key, el] of fees) el.hidden = !feeMatters(key, valuesFor(view).city); };
+  const words = h('span');
+  const reset = h('button', { class: 'btn plain', type: 'button', onclick: () => { delete app.filters[view]; saveFilters(); draw(); } }, 'Reset');
+  const showFees = () => {
+    const values = valuesFor(view);
+    for (const [fee, el] of fees) el.hidden = !fee.matters(values.city);
+    const said = [];
+    for (const f of defOf(view).filters) {
+      const v = f.type === 'setting' ? app.state.settings[f.key] : values[f.key];
+      if (f.say) said.push([f.say(v), f.type === 'setting' ? v > 0 : v !== (f.value ?? '')]);
+      if (f.fees) for (const fee of fees.keys()) if (fee.matters(values.city)) said.push([`${fee.label[0].toLowerCase()}${fee.label.slice(1)} ${silver(fee.value())}`.replace(' per 100 nutrition', ''), false]);
+    }
+    words.replaceChildren(...said.flatMap(([text, changed], k) => [k ? ', ' : '', h('span', { class: changed ? 'set' : null }, k ? text : text[0].toUpperCase() + text.slice(1))]));
+    reset.hidden = !defOf(view).filters.some((f) => f.type !== 'setting' && values[f.key] !== (f.value ?? '') && Object.hasOwn(app.filters[view] || {}, f.key));
+  };
+  const changed = () => { showFees(); onchange(); };
   const set = (key, value) => {
     app.filters[view] = { ...app.filters[view], [key]: value };
     saveFilters();
-    showFees();
-    onchange();
+    changed();
   };
   let wait;
   const later = (key) => (e) => { clearTimeout(wait); const v = e.target.value; wait = setTimeout(() => set(key, v), 350); };
@@ -205,12 +245,28 @@ function filterBar(view, onchange) {
       }, f.key === 'ench' ? `.${o}` : String(o)))));
     }
     if (f.type === 'place') {
-      const { cities, hideoutZone } = app.state.settings;
+      const { cities } = app.state.settings;
+      const { islands, hideouts } = app.state.places;
       const option = (o, text, disabled) => h('option', { value: o, selected: o === v, disabled }, text);
       return h('label', {}, f.label, h('select', { class: 'field', onchange: (e) => set(f.key, e.target.value) },
         option('', f.any), h('optgroup', { label: 'Cities' }, cities.map((c) => option(c, c))),
-        h('optgroup', { label: 'Outside the cities' }, option('hideout', hideoutZone ? 'Your hideout' : 'Your hideout, fill it in under Settings', !hideoutZone),
-          option('island', 'Your island'), RESTS.map((c) => option(c, c)))));
+        h('optgroup', { label: 'Your islands' }, islands.length ? islands.map((x) => option(x.pick, x.name, !x.here)) : option('island', 'An island in any city')),
+        h('optgroup', { label: 'Your hideouts' }, hideouts.length ? hideouts.map((x) => option(x.pick, x.name, !x.here)) : option('hideout', 'Add one under Islands and hideouts', true)),
+        h('optgroup', { label: 'Rests' }, RESTS.map((c) => option(c, c)))));
+    }
+    if (f.type === 'ground') {
+      const mine = myPlaces().filter((x) => x[f.what] > 0);
+      const option = (o, text) => h('option', { value: o, selected: o === v }, text);
+      return h('label', {}, f.label, h('select', { class: 'field', onchange: (e) => set(f.key, e.target.value) }, option('', mine.length ? 'All my islands' : 'Best city'),
+        mine.length ? h('optgroup', { label: 'Your islands' }, mine.map((x) => option(x.pick, x.name))) : null,
+        h('optgroup', { label: f.what === 'farm' ? 'One plot beside' : 'One labourer beside' }, app.state.settings.cities.map((c) => option(c, c)))));
+    }
+    if (f.type === 'setting') return feeBox({ label: f.label, help: f.help, value: () => app.state.settings[f.key], change: (n) => ({ [f.key]: n }) }, changed);
+    if (f.type === 'amount') {
+      return h('label', {}, f.label, h('input', {
+        class: 'field money num', inputmode: 'numeric', value: v ? silver(Number(v)) : '', placeholder: '0',
+        onchange: (e) => { const n = amount(e.target.value); e.target.value = n ? silver(n) : ''; set(f.key, n ? String(n) : ''); },
+      }));
     }
     if (f.type === 'select' || f.type === 'city') {
       const options = f.type === 'city' ? [['', f.any], ...app.state.settings.cities.map((c) => [c, c])] : f.options;
@@ -221,14 +277,25 @@ function filterBar(view, onchange) {
       class: `field ${f.type === 'number' ? 'small num' : ''}`, type: f.type === 'number' ? 'number' : 'search', min: f.type === 'number' ? 0 : null, value: v, oninput: later(f.key),
     }));
   };
-  const controls = VIEWS[view].filters.flatMap((f) => [control(f), ...(f.fees || []).map((key) => {
-    fees.set(key, feeBox(key, onchange));
-    return fees.get(key);
-  })]);
+  const parts = { main: [], ways: [], levels: [], ticks: [], limits: [] };
+  for (const f of defOf(view).filters) {
+    parts[f.say ? 'limits' : f.type === 'tiers' ? 'levels' : f.type === 'check' ? 'ticks' : f.type === 'seg' ? 'ways' : 'main'][f.key === 'text' ? 'unshift' : 'push'](control(f));
+    for (const fee of f.fees ? feesOf(f) : []) {
+      fees.set(fee, feeBox(fee, changed));
+      parts.limits.push(fees.get(fee));
+    }
+  }
   showFees();
-  return h('div', { class: 'filters' }, controls, h('button', {
-    class: 'btn plain', type: 'button', onclick: () => { delete app.filters[view]; saveFilters(); draw(); },
-  }, 'Reset'));
+  const few = parts.limits.length < 3;
+  // Artefact melding starts with the tier, as the Artifact Foundry does.
+  if (defOf(view).filters[0].type === 'tiers') parts.main.unshift(...parts.levels.splice(0), ...parts.ways.splice(0, 2));
+  parts.main.push(...parts.ways, ...(few ? parts.limits : []));
+  const ticks = [parts.ticks.length ? h('div', { class: 'ticks' }, parts.ticks) : null, reset];
+  return h('div', { class: 'filters' },
+    h('div', { class: 'line-of' }, parts.main, parts.levels.length ? null : ticks),
+    parts.levels.length ? h('div', { class: 'line-of' }, parts.levels, ticks) : null,
+    few ? null : h('details', { class: 'limits', open: app.filters.limits?.open === true, ontoggle: (e) => { app.filters.limits = { open: e.currentTarget.open }; saveFilters(); } },
+      h('summary', {}, lineIcon('choices'), words, h('span', { class: 'more' }, 'Change')), h('div', { class: 'line-of' }, parts.limits)));
 }
 
 function queryFor(view) {
@@ -239,8 +306,8 @@ function queryFor(view) {
     else if (v !== '') q.set(k, v);
   }
   // An emptied number box means no limit, not the built-in one.
-  if (VIEWS[view].filters.some((f) => f.key === 'vol') && valuesFor(view).vol === '') q.set('vol', '0');
-  q.set('sort', app.sort[view] || VIEWS[view].sort || 'total');
+  if (defOf(view).filters.some((f) => f.key === 'vol') && valuesFor(view).vol === '') q.set('vol', '0');
+  if (VIEWS[view]) q.set('sort', app.sort[view] || VIEWS[view].sort || 'total');
   return q;
 }
 
@@ -251,7 +318,7 @@ export function itemCell(r, asButton = true) {
 }
 
 const how = (r) => ({ now: 'buy order', order: 'sell order' }[r.how] || '');
-const routeCell = (r) => h('div', { class: 'route' }, stop(r.from, r.supply && `from ${r.supply}`), r.to ? (r.to === r.from ? h('span', { class: 'stop' }, h('small', {}, `Sell here, ${how(r)}`)) : stop(r.to, how(r))) : null);
+const routeCell = (r) => h('div', { class: 'route' }, stop(r.from, r.supply && `from ${r.supply}`, r.flag), r.to ? (r.to === r.from ? h('span', { class: 'stop' }, h('small', {}, `Sell here, ${how(r)}`)) : stop(r.to, how(r))) : null);
 
 const buyPrices = (r) => pricesIn(r.lines.filter((l) => l.silver < 0));
 const sellPrices = (r) => pricesIn(r.lines.filter((l) => l.silver > 0));
@@ -267,6 +334,10 @@ function cell(key, r) {
   switch (key) {
     case 'item': return itemCell(r);
     case 'route': return routeCell(r);
+    case 'sellin': return h('div', { class: 'route' }, stop(r.to, how(r)));
+    case 'load': return n(silver(r.load));
+    case 'each': return n(small(r.net));
+    case 'perKg': return n(silver(r.perKg));
     case 'cost': return n(silver(r.cost));
     case 'net': return n(silver(r.net));
     case 'profit': return n(silver(r.profit), r.profit < 0 ? 'bad' : '');
@@ -306,11 +377,62 @@ function checkedPanel(view, rows) {
   detail.replaceChildren(detail.querySelector('.head'), h('p', { class: 'notice' }, 'The order book is checked now: too few are really for sale at this price. That is why it left the list.'));
 }
 
+/** What to do with every plot or labourer, island by island. */
+function planBox(view, rows) {
+  if (!rows?.length) return '';
+  const { what } = VIEWS[view];
+  const unit = (n) => (what === 'farm' ? `${n} plot${n > 1 ? 's' : ''}` : `${n} labourer${n > 1 ? 's' : ''}`);
+  const sum = (list) => list.reduce((s, r) => s + r.total, 0);
+  const picked = valuesFor(view).city;
+  const list = myPlaces().filter((x) => x[what] > 0 && (!picked || picked === x.pick));
+  const query = String(queryFor(view));
+  return h('details', { class: 'plan', open: app.filters.plan?.open !== false, ontoggle: (e) => { app.filters.plan = { open: e.currentTarget.open }; saveFilters(); } },
+    h('summary', {}, h('h2', {}, what === 'farm' ? 'What to put on your plots' : 'What to give your labourers'), h('span', { class: 'num total good' }, silver(sum(rows))), h('span', { class: 'dim' }, 'a day')),
+    h('div', { class: 'sections' }, list.map((x) => {
+      const here = rows.filter((r) => r.ground === x.pick).sort((a, b) => b.total - a.total);
+      const used = here.reduce((n, r) => n + r.units, 0);
+      return h('section', { class: 'section' }, h('header', {}, h('h3', {}, stop(x.name, null, x.flag)), h('span', { class: 'num total good' }, silver(sum(here)))),
+        here.map((r) => h('button', { class: 'pick', type: 'button', onclick: () => openDetail(view, r, query) },
+          h('span', { class: 'item' }, pic(r.id, r.q), h('span', { class: 'name' }, `${r.name} `, level(r.tier, r.ench)),
+            h('span', { class: 'sub' }, unit(r.units) + (r.focused ? `, ${r.focused === r.units ? 'all' : r.focused} with focus` : '') + (r.tag === 'Raise' ? ', raise' : ''))),
+          h('span', { class: 'right num' }, silver(r.total)))),
+        used < x[what] ? h('p', { class: 'dim' }, what === 'farm' ? `Nothing pays for the other ${unit(x[what] - used)} right now.`
+          : `No journal for the other ${unit(x[what] - used)} that pays and fits your silver.`) : null);
+    })), h('p', { class: 'dim' }, what === 'farm'
+      ? (valuesFor(view).shop === 'keep' ? '' : 'Eggs and milk are left out, because you need the grown animals first. Pick them under Type to plan with them.')
+      : 'A labourer only takes journals of their own trade, so this is also what to hire.'));
+}
+
+/** Without an island of their own the figures are for one plot, and the page says how to get more out of it. */
+function groundLine(view) {
+  const { what } = VIEWS[view];
+  if (!what) return '';
+  const mine = myPlaces().filter((x) => x[what] > 0);
+  const n = mine.reduce((s, x) => s + x[what], 0);
+  const link = (text) => h('a', { href: '#places' }, text);
+  if (!mine.length) return h('p', { class: 'intro' }, link('Add your islands'), what === 'farm' ? ' to see what all your plots earn, and what to put on each.' : ' to see what all your labourers earn, and what to give each.');
+  return h('p', { class: 'intro' }, `Counting ${what === 'farm' ? `${n} plot${n > 1 ? 's' : ''}` : `${n} labourer${n > 1 ? 's' : ''}`} on ${mine.length > 1 ? `${mine.length} islands` : mine[0].name}. `, link('Change them'));
+}
+
+/** Whose specs the focus is counted with, once focus is used. */
+function focusLine(view, again) {
+  if (valuesFor(view).focus !== true) return '';
+  const { settings } = app.state;
+  const { list, now } = charactersOf(settings);
+  const link = (text) => h('a', { href: '#specs' }, text);
+  if (!now || (now.empty && list.length === 1)) return h('p', { class: 'intro' }, 'Focus is counted at its full cost, without any specs. ', link('Add your specs'));
+  return h('p', { class: 'intro' }, 'Focus is counted with the specs of ', list.length > 1 ? characterMenu(settings, (character) => saveSettings({ character }, again)) : now.name, '. ', link('Change them'));
+}
+
 async function results(view) {
   const v = VIEWS[view];
   const count = h('p', { class: 'count', role: 'status' });
   const own = h('p', { class: 'count own' });
+  const watch = h('div', { class: 'count' });
   const busy = h('div', { role: 'status' });
+  const planned = h('div');
+  const ground = h('div');
+  const focus = h('div');
   const holder = h('div');
   /** quiet: only look whether the order books have come in, and leave the list alone until they have. */
   const load = async ({ quiet = false } = {}) => {
@@ -325,6 +447,7 @@ async function results(view) {
       if (quiet) { lookAgain = setTimeout(() => { if (busy.isConnected) load({ quiet: true }); }, 10_000); return; }
       count.textContent = err.message;
       holder.replaceChildren();
+      planned.replaceChildren();
       return;
     }
     if (mine !== request) return;
@@ -333,16 +456,21 @@ async function results(view) {
     if (quiet) checkedPanel(view, data.rows);
     shownAt = stamp();
     own.replaceChildren(...ownLine());
-    const cols = [...v.columns];
+    planned.replaceChildren(planBox(view, data.plan));
+    ground.replaceChildren(groundLine(view));
+    focus.replaceChildren(focusLine(view, load));
+    const alone = !!v.what && !myPlaces().some((x) => x[v.what] > 0);
+    watch.replaceChildren(...(data.rows.length ? watchPage(view, String(queryFor(view)), data.rows, app.state.settings.server) : []));
+    const cols = v.columns.filter((c) => !(alone && (c === 'units' || (c === 'total' && view === 'labour'))));
     if (v.perFocus && valuesFor(view).focus === true) cols.splice(cols.indexOf('total') + 1, 0, 'perFocus');
     count.textContent = data.rows.length ? `${data.found > data.rows.length ? `Best ${data.rows.length} of ${silver(data.found)}` : `${data.rows.length} found`}${data.error ? `. Order books could not be checked: ${data.error}` : ''}` : '';
     if (!data.rows.length) { holder.replaceChildren(empty()); return; }
     if (view === 'meld') count.textContent += `, ${data.rows.filter((r) => r.total > 0).length} of them profitable`;
-    const by = app.sort[view] || v.sort || 'total';
+    const by = app.sort[view] || (alone && view === 'labour' ? 'profit' : v.sort) || 'total';
     holder.replaceChildren(h('table', { class: 'rows' },
       h('thead', {}, h('tr', {}, cols.map((c) => {
         const col = COLUMNS[c];
-        const text = v.labels?.[c] || col.label;
+        const text = (alone && v.alone?.[c]) || v.labels?.[c] || col.label;
         return h('th', { class: `${col.left ? 'left' : ''} ${col.hide || ''}`, scope: 'col', 'aria-sort': by === c ? (c === 'cost' || c === 'age' ? 'ascending' : 'descending') : null },
           col.sort ? h('button', { type: 'button', onclick: () => { app.sort[view] = c; load(); } }, text) : text);
       }))),
@@ -359,18 +487,18 @@ async function results(view) {
           },
         }, cols.map((c) => {
           const td = h('td', { class: `${COLUMNS[c].left ? 'left' : ''} ${COLUMNS[c].hide || ''}` }, cell(c, r));
-          return c === 'cost' ? editable(td, buyPrices(r), pricesChanged) : c === 'net' ? editable(td, sellPrices(r), pricesChanged) : td;
+          return c === 'cost' ? editable(td, buyPrices(r), pricesChanged) : c === 'net' || c === 'each' ? editable(td, sellPrices(r), pricesChanged) : td;
         }));
         return tr;
       }))));
   };
   let bar = filterBar(view, load);
-  main.replaceChildren(h('h1', {}, pic(v.icon), v.name), h('p', { class: 'intro' }, v.intro), v.bonus ? bonusLine(v.bonus) : '', status(), bar, cityBar(() => {
+  main.replaceChildren(h('h1', {}, v.name), h('p', { class: 'intro' }, v.intro), ground, v.bonus ? bonusLine(v.bonus) : '', status(), h('div', { class: 'controls' }, bar, cityBar(() => {
     const next = filterBar(view, load); // The menus only offer the cities that are left.
     bar.replaceWith(next);
     bar = next;
     load();
-  }), h('div', { class: 'counts' }, count, own), busy, holder);
+  })), focus, planned, h('div', { class: 'counts' }, count, watch, own), busy, holder);
   reload = load;
   await load();
 }
@@ -378,7 +506,7 @@ async function results(view) {
 function bonusLine(matters = () => true) {
   const bonuses = app.state.bonuses.filter((b) => matters(b.cat));
   if (!bonuses.length) return '';
-  return h('p', { class: 'intro today' }, 'Extra return today:', bonuses.map((b) => h('span', { class: 'tag' }, `${category(b.cat)} +${Math.round(b.value * 100)}%`)), 'Already counted below.');
+  return h('p', { class: 'intro today' }, 'Extra return today: ', bonuses.map((b, k) => [k ? ', ' : '', h('b', {}, `${category(b.cat)} +${Math.round(b.value * 100)}%`)]), '. Already counted below.');
 }
 
 /** Says what is missing while it is still being fetched, and what went wrong. */
@@ -404,7 +532,7 @@ const empty = () => h('p', { class: 'intro' }, app.state.ready
 
 async function overview() {
   const busy = h('div', { role: 'status' });
-  const holder = h('div', { class: 'sections' });
+  const holder = h('div');
   main.replaceChildren(h('h1', {}, 'What pays best right now'),
     h('p', { class: 'intro' }, `Limited to what you can pay for, carry and sell in a day with ${silver(app.state.settings.budget)} silver. Pick a line to see the full calculation.`), bonusLine(), status(), cityBar(draw), busy, holder);
   reload = draw;
@@ -427,13 +555,34 @@ async function fillOverview(busy, holder, quiet = false) {
   if (quiet && data.pending) return;
   if (quiet && opened) checkedPanel(opened.view, data.sections.find((s) => s.view === opened.view)?.rows || []);
   shownAt = stamp();
-  const unit = { farm: 'per plot a day', labour: 'per job' };
-  holder.replaceChildren(...data.sections.map((s) => h('section', { class: 'section', 'data-group': VIEWS[s.view].group },
-    h('header', {}, h('h2', {}, pic(VIEWS[s.view].icon), VIEWS[s.view].name), h('a', { href: `#${s.view}` }, s.rows.length ? `See all ${VIEWS[s.view].name.toLowerCase().replace('black market', 'Black Market')}` : 'Open')),
+  const unit = (view, r) => ({
+    farm: r.places ? `${r.units} plot${r.units > 1 ? 's' : ''}, a day` : 'per plot a day', labour: r.places ? `${r.units} labourer${r.units > 1 ? 's' : ''}, a day` : 'per job',
+  }[view]);
+  holder.replaceChildren(lead(data.sections), h('div', { class: 'sections' }, data.sections.map((s) => h('section', { class: 'section', 'data-group': VIEWS[s.view].group },
+    h('header', {}, h('h2', {}, lineIcon(s.view), VIEWS[s.view].name), h('a', { href: `#${s.view}`, 'aria-label': `See all ${VIEWS[s.view].name.toLowerCase().replace('black market', 'Black Market')}` }, s.rows.length ? 'See all' : 'Open')),
     s.rows.length ? s.rows.map((r) => h('button', { class: 'pick', type: 'button', onclick: () => openDetail(s.view, r, String(new URLSearchParams(s.query))) },
       h('span', { class: 'item' }, pic(r.id, r.q), h('span', { class: 'name' }, `${r.name} `, level(r.tier, r.ench)),
-        h('span', { class: 'sub' }, stop(r.from), r.to && r.to !== r.from ? stop(r.to) : null, [r.maxQ > 1 && ['flips', 'trade', 'enchant'].includes(s.view) ? QUALITY[r.q] : null, r.unchecked ? 'not checked' : null].filter(Boolean).join(', '))),
-      h('span', { class: 'right' }, h('div', { class: `num total ${r.total < 0 ? 'bad' : 'good'}` }, silver(r.total)), h('div', { class: 'dim num' }, unit[s.view] || (r.units > 1 ? `${silver(r.units)} at ${silver(r.profit)}` : 'for one'))))) : h('p', { class: 'dim' }, 'Nothing profitable right now.'))));
+        h('span', { class: 'sub leg' }, stop(r.from, null, r.flag), r.to && r.to !== r.from ? stop(r.to) : null, [r.maxQ > 1 && ['flips', 'trade', 'enchant'].includes(s.view) ? QUALITY[r.q] : null, r.unchecked ? 'not checked' : null].filter(Boolean).join(', '))),
+      h('span', { class: 'right' }, h('div', { class: `num total ${r.total < 0 ? 'bad' : 'good'}` }, silver(r.total)), h('div', { class: 'dim num' }, unit(s.view, r) || (r.units > 1 ? `${silver(r.units)} at ${silver(r.profit)}` : 'for one'))))) : h('p', { class: 'dim' }, 'Nothing profitable right now.')))));
+}
+
+/** The best deal of the moment, and next to it the best of every way to earn. What is not checked yet waits. */
+function lead(sections) {
+  const best = sections.map((s) => ({ s, r: s.rows.filter((r) => !r.unchecked).reduce((a, r) => (!a || r.total > a.total ? r : a), null) }))
+    .filter((x) => x.r?.total > 0).sort((a, b) => b.r.total - a.r.total);
+  if (best.length < 2) return '';
+  const [{ s, r }] = best;
+  return h('section', { class: 'lead', 'aria-label': 'The best of each way to earn' },
+    h('div', { class: 'deal' }, pic(r.id, r.q, true),
+      h('div', {}, h('p', { class: 'dim' }, `${VIEWS[s.view].name}, ${r.units > 1 ? `${silver(r.units)} at ${silver(r.profit)}` : 'one'}`),
+        h('h2', {}, `${r.name} `, r.tier ? level(r.tier, r.ench) : null), h('p', { class: 'leg' }, stop(r.from, null, r.flag), r.to && r.to !== r.from ? stop(r.to) : null)),
+      h('div', { class: 'sum' }, h('div', {}, h('span', { class: 'num good' }, silver(r.total)), h('span', { class: 'dim' }, 'profit after everything you pay')),
+        h('button', { class: 'btn main-btn', type: 'button', onclick: () => openDetail(s.view, r, String(new URLSearchParams(s.query))) }, 'See what to do')), split(r.lines)),
+    h('div', {}, h('h3', {}, 'The best of each way to earn'), h('ol', { class: 'ranks' }, best.map((x, k) => {
+      const bar = h('i');
+      bar.style.width = `${(x.r.total / r.total) * 100}%`;
+      return h('li', { class: k ? null : 'first' }, h('a', { href: `#${x.s.view}` }, VIEWS[x.s.view].name, bar, h('span', { class: 'num' }, silver(x.r.total))));
+    }))));
 }
 
 /* ---------- Detail panel ---------- */
@@ -448,16 +597,40 @@ function todo(view, r) {
   const times = many ? `${silver(n)} times` : 'once';
   const lines = r.buys
     ? r.buys.map((b) => ({ text: `Buy ${silver(b.amount)} ${b.name} in ${b.city}, paying up to ${silver(b.top)}${b.amount > 1 ? ' each' : ''}.`, prices: [b.ref] }))
-    : view === 'trade' ? [{ text: `Place a buy order for ${silver(n)} in ${r.from} at ${silver(-r.lines[0].silver)}${each}.`, prices: buyPrices(r) }] : ['Buy the materials listed below.'];
+    : view === 'gather' ? [`Gather ${silver(n)} ${r.name}.`] : view === 'trade' ? [{ text: `Place a buy order for ${silver(n)} in ${r.from} at ${silver(-r.lines[0].silver)}${each}.`, prices: buyPrices(r) }] : ['Buy the materials listed below.'];
   if (r.tag.startsWith('Enchant')) lines.push(`Raise ${it} to .${r.ench} with the runes, souls or relics.`);
   if (['craft', 'refine', 'food'].includes(view)) lines.push(`${view === 'refine' ? 'Refine' : 'Craft'} ${times} ${r.phrase}${r.focusCost ? `, using ${silver(r.focusCost * n)} focus` : ''}${many && r.lines.some((l) => l.text.startsWith('Materials returned')) ? ', and use what comes back for the next ones' : ''}.`);
   if (view === 'transmute') lines.push(`Transmute ${it} to ${r.tier}.${r.ench} in ${r.from}.`);
+  if (r.journals) lines.splice(view === 'gather' ? 0 : lines.length - 1, 0, `Carry empty journals while you ${view === 'gather' ? 'gather' : 'craft'}, about ${small(Math.max(1, Math.ceil(r.journals.each * n)))} × ${r.journals.name}. Sell the full ones.`);
   if (view === 'meld') lines.push(`Choose ${r.phrase} at the Artifact Foundry in ${r.from}, and meld ${times}.`, 'Sell each artefact in the city shown below.');
+  else if (r.how === 'now' && view === 'gather') lines.push({ text: `Sell to the buy orders in ${r.to}${r.sellDown ? `, down to ${silver(r.sellDown)} each` : ''}.`, prices: sellPrices(r) });
   else if (r.how === 'now') lines.push({ text: `Sell to the buy orders in ${r.to}${r.sellDown ? `, down to ${silver(r.sellDown)}${many || r.makes > 1 ? ' each' : ''}` : ''}.`, prices: sellPrices(r) });
   else {
     lines.push({ text: `${r.to === r.from ? 'List' : `Take ${it} to ${r.to} and list`} ${it} at about ${silver(r.price)}${each}.`, prices: sellPrices(r) });
   }
   return h('ol', { class: 'todo' }, lines.map((l) => (l.text ? editable(h('li', {}, l.text), l.prices, pricesChanged) : h('li', {}, l))));
+}
+
+/** What the profit at the top of the panel is for. */
+function gainOf(view, r) {
+  const n = silver(r.units);
+  if (r.places) return `a day from ${n} ${view === 'farm' ? 'plot' : 'labourer'}${r.units > 1 ? 's' : ''}`;
+  if (view === 'farm') return 'a day from one plot';
+  if (r.units <= 1) return 'profit from one';
+  return `profit from ${n} ${{ craft: 'crafts', refine: 'crafts', food: 'batches', meld: 'melds', gather: 'pieces', labour: 'jobs' }[view] || ''}`.trimEnd();
+}
+
+/** Where the silver of one sale goes: to what was bought, to fees and taxes, and to the player. */
+function split(lines) {
+  const back = (l) => l.text.startsWith('Materials returned');
+  const sum = (test) => lines.filter(test).reduce((s, l) => s + l.silver, 0);
+  const bought = -sum((l) => l.silver < 0 && l.ref) - sum(back);
+  const fees = -sum((l) => l.silver < 0 && !l.ref);
+  const got = sum((l) => l.silver > 0 && !back(l));
+  const parts = [['', bought, 'what you buy'], ['fee', fees, 'fees and taxes'], ['win', got - bought - fees, 'profit']].filter(([, n]) => n / got >= 0.005);
+  if (!(got > 0) || got - bought - fees <= 0 || bought < 0) return null;
+  return [h('div', { class: 'parts-bar', 'aria-hidden': 'true' }, parts.map(([cls, n]) => { const el = h('i', { class: cls }); el.style.flex = String(n / got); return el; })),
+    h('p', { class: 'key' }, parts.map(([cls, n, text], k) => h('span', { class: cls }, `${percent(k < parts.length - 1 ? n / got : 1 - parts.slice(0, -1).reduce((s, [, m]) => s + Math.round((m / got) * 100) / 100, 0))} ${text}`)))];
 }
 
 export function openDetail(view, r, query, { stay = false, notice = [] } = {}) {
@@ -466,20 +639,22 @@ export function openDetail(view, r, query, { stay = false, notice = [] } = {}) {
   const line = (text, note, value, cls = '', ref) => h('div', { class: cls }, h('dt', {}, text, note ? h('small', {}, note) : null),
     editable(h('dd', { class: `num ${value < 0 ? 'bad' : value > 0 || cls ? 'good' : ''}` }, value ? `${value > 0 && !cls ? '+' : ''}${silver(value)}`.replace('-', '−') : ''), ref ? [ref] : [], pricesChanged, { focus: true }));
   const sum = r.lines.reduce((s, l) => s + l.silver, 0);
-  const one = { craft: 'one craft', refine: 'one craft', food: 'one batch', meld: 'one meld', farm: 'one harvest', labour: 'one job' }[view] || 'one';
-  const what = r.units > 1 || view === 'meld' ? `${one}, on average` : one;
+  const one = { gather: 'one piece', craft: 'one craft', refine: 'one craft', food: 'one batch', meld: 'one meld', farm: r.places ? 'one plot, one harvest' : 'one harvest', labour: 'one job' }[view] || 'one';
+  const what = (r.units > 1 && !r.places) || view === 'meld' ? `${one}, on average` : one;
   const steps = todo(view, r);
-  detail.dataset.group = VIEWS[view].group;
+  detail.classList.toggle('enter', detail.hidden);
   detail.replaceChildren(
-    h('div', { class: `head t${r.tier}` }, pic(r.id, r.q),
+    h('div', { class: 'head' }, pic(r.id, r.q, true),
       h('div', {}, h('h2', {}, r.name), h('p', { class: 'dim' }, 'Tier ', level(r.tier, r.ench), `${r.maxQ > 1 ? `, ${QUALITY[r.q]}` : ''}${r.tag ? `, ${r.tag[0].toLowerCase()}${r.tag.slice(1)}` : ''}`)),
-      h('button', { class: 'close', type: 'button', 'aria-label': 'Close details', onclick: closeDetail }, '×')),
+      h('button', { class: 'close', type: 'button', 'aria-label': 'Close details', onclick: closeDetail }, lineIcon('close'))),
     ...notice,
+    h('p', { class: 'gain' }, h('span', { class: `num ${r.total < 0 ? 'bad' : 'good'}` }, silver(r.total || sum).replace('-', '−')), h('span', { class: 'dim' }, gainOf(view, r))),
+    ...(split(r.lines) || []),
     ...(steps ? [h('h3', {}, 'What to do'), steps] : []),
     h('h3', {}, `The numbers for ${what}`),
     h('dl', { class: 'ledger' }, r.lines.map((l) => line(l.text, l.note, l.silver, '', l.ref)), line('Profit', null, sum, 'sum')),
     ...(r.units > 1 ? [
-      h('h3', {}, view === 'flips' || view === 'trade' || view === 'enchant' ? `All ${silver(r.units)} together` : `${silver(r.units)} times`),
+      h('h3', {}, r.places ? `All ${silver(r.units)} ${view === 'farm' ? 'plots' : 'labourers'} on ${r.from}, a day` : view === 'flips' || view === 'trade' || view === 'enchant' ? `All ${silver(r.units)} together` : `${silver(r.units)} times`),
       h('dl', { class: 'ledger' }, line('You pay', null, -(r.spent ?? r.cost * r.units)), line(r.lines.some((l) => l.text.startsWith('Market taxes are not')) ? 'You get' : 'You get after taxes', null, r.earned ?? r.net * r.units), line('Profit', null, r.total, 'sum')),
     ] : []),
     ...(r.focusCost ? [h('p', { class: 'dim' }, `Uses ${silver(r.focusCost)} focus${r.perFocus ? ` each, worth ${small(r.perFocus)} silver a point` : ''}.`)] : []),
@@ -489,7 +664,7 @@ export function openDetail(view, r, query, { stay = false, notice = [] } = {}) {
     ...(r.note ? [h('p', { class: 'notice' }, r.note)] : []),
     h('p', { class: 'dim' }, 'Double-click a price above to use your own.'),
     h('p', { class: 'dim' }, `The oldest price used was seen ${r.age < 1 ? 'just now' : `${age(r.age)} ago`}. Check it in the game before you buy a lot.`),
-    h('div', { class: 'actions' }, h('a', { class: 'btn', href: `#prices/${encodeURIComponent(r.id)}` }, 'See all prices')),
+    h('div', { class: 'actions' }, r.total > 0 ? doing(app, view, r) : null, h('a', { class: 'btn', href: `#prices/${encodeURIComponent(r.id)}` }, 'See all prices')),
   );
   detail.hidden = false;
   document.body.classList.add('with-detail');
@@ -502,6 +677,7 @@ async function pricesChanged(state, changes, undo) {
   const was = detail.hidden ? null : opened;
   await reload();
   if (!was) return;
+  if (was.query === null) { closeDetail(); return; } // Part of a plan, and the plan has been made again.
   const data = await get(`/api/find/${was.view}?${was.query}&key=${encodeURIComponent(was.row.key)}`).catch(() => null);
   if (!data || opened !== was || detail.hidden) return; // Something else was opened meanwhile.
   const [row] = data.rows;
@@ -526,17 +702,58 @@ export function closeDetail() {
 
 /* ---------- Routing and refreshing ---------- */
 
-const stamp = () => `${app.state.pricesAt}/${app.state.historyAt}/${app.state.settings.server}`;
+// A plan takes a few seconds to make. It is not made again for every page of the market that is looked at in the game.
+const PLANS = new Set(['day', 'trip', 'next']);
+const stamp = () => `${app.state.pricesAt}/${app.state.historyAt}/${app.state.settings.server}/${app.state.reader?.read?.changed || ''}${PLANS.has(route().name) ? '' : `/${app.state.reader?.market?.changed || ''}`}`;
 
 async function draw() {
   const { name, arg } = route();
-  document.body.dataset.group = (VIEWS[name] || PAGES[name]).group;
+  app.tick = null;
   drawNav();
   shownAt = stamp();
   if (name === 'overview') await overview();
   else if (name === 'prices') await prices(main, arg, app);
+  else if (name === 'manual') { const mine = ++request; await manualPage(main, arg, app, () => mine === request && route().name === 'manual'); }
+  else if (name === 'specs') { const mine = ++request; await specsPage(main, app, saveSettings, () => mine === request && route().name === 'specs'); }
+  else if (name === 'places') await placesPage(main, app, saveSettings);
+  else if (name === 'day' || name === 'trip' || name === 'next') await planned(name);
+  else if (name === 'log') { const mine = ++request; await logPage(main, app, () => mine === request && route().name === 'log'); }
+  else if (name === 'alerts') { const mine = ++request; await alertsPage(main, arg, app, () => mine === request && route().name === 'alerts'); }
   else if (name === 'settings') await settingsPage(main, app, saveSettings);
   else await results(name);
+}
+
+/** The pages that put several things together: their filters on top, and under it what `show` makes of the answer. */
+async function planned(name) {
+  const page = { day: dayPage, trip: tripPage, next: nextPage }[name];
+  const busy = h('div', { role: 'status' });
+  const holder = h('div');
+  const load = async ({ quiet = false } = {}) => {
+    const mine = ++request;
+    if (!quiet) holder.setAttribute('aria-busy', 'true');
+    if (!holder.firstChild) holder.replaceChildren(h('p', { class: 'intro' }, 'Working it out'));
+    let data;
+    try {
+      data = await get(`/api/${name}?${queryFor(name)}${quiet ? '&wait=0' : ''}`);
+    } catch (err) {
+      if (mine !== request) return;
+      if (quiet) lookAgain = setTimeout(() => { if (busy.isConnected) load({ quiet: true }); }, 10_000);
+      else holder.replaceChildren(h('p', { class: 'notice' }, err.message));
+      holder.removeAttribute('aria-busy');
+      return;
+    }
+    if (mine !== request) return;
+    pendingNote(busy, data, () => load({ quiet: true }));
+    if (quiet && data.pending) return;
+    shownAt = stamp();
+    holder.removeAttribute('aria-busy');
+    holder.replaceChildren(...[data.error ? h('p', { class: 'notice' }, `Order books could not be checked: ${data.error}`) : null, page.show(data, { app, openDetail, values: valuesFor(name) })].flat(3).filter(Boolean));
+  };
+  const v = PAGES[name];
+  let bar = filterBar(name, load);
+  main.replaceChildren(h('h1', {}, v.name), h('p', { class: 'intro' }, page.intro(app)), status(), h('div', { class: 'controls' }, bar, cityBar(() => { const next = filterBar(name, load); bar.replaceWith(next); bar = next; load(); })), busy, holder);
+  reload = load;
+  await load();
 }
 
 let pollTimer;
@@ -546,14 +763,17 @@ async function poll() {
     app.state = await get('/api/state');
     drawFresh();
     fillStatus();
+    tellNews(app.state.news);
+    app.tick?.();
     // New prices: redo the list, but never under someone who is typing or on the settings page.
     const typing = main.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName);
-    if (stamp() !== shownAt && !typing && !editing() && !['settings', 'prices'].includes(route().name)) draw();
+    if (stamp() !== shownAt && !typing && !editing() && !['settings', 'prices', 'places', 'specs', 'log', 'alerts'].includes(route().name)) draw();
   } catch {
     const box = $('fresh');
     if (box) box.textContent = 'The program has stopped. Start it again.';
   }
-  pollTimer = setTimeout(poll, app.state?.progress ? 1000 : 15_000);
+  // On the page with the specs you wait for them to come in from the game.
+  pollTimer = setTimeout(poll, app.state?.progress ? 1000 : app.tick && app.state?.settings.readGame ? 2000 : 15_000);
 }
 
 addEventListener('hashchange', () => { closeEditor(); closeDetail(); main.scrollTop = 0; draw(); });
@@ -563,4 +783,5 @@ app.taxLabel = taxLabel;
 app.state = await get('/api/state');
 buildTop();
 await draw();
+tellNews(app.state.news);
 poll();

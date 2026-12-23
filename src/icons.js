@@ -17,9 +17,11 @@ function done() {
   waiting.shift()?.();
 }
 
-export async function icon(id, quality) {
-  if (!/^[A-Z0-9_]{2,80}(@\d)?$/i.test(id) || !/^[1-5]$/.test(quality)) return null;
-  const file = path.join(DIR, `${id}.${quality}.png`);
+const SIZES = { small: 64, large: 217 };
+
+export async function icon(id, quality, size = 'small') {
+  if (!/^[A-Z0-9_]{2,80}(@\d)?$/i.test(id) || !/^[1-5]$/.test(quality) || !Object.hasOwn(SIZES, size)) return null;
+  const file = path.join(DIR, `${id}.${quality}${size === 'large' ? '.large' : ''}.png`);
   try {
     return await fs.readFile(file);
   } catch { /* Not here yet. */ }
@@ -27,7 +29,7 @@ export async function icon(id, quality) {
     inFlight.set(file, (async () => {
       await slot();
       try {
-        const res = await fetch(`https://render.albiononline.com/v1/item/${encodeURIComponent(id)}.png?quality=${quality}&size=64`, {
+        const res = await fetch(`https://render.albiononline.com/v1/item/${encodeURIComponent(id)}.png?quality=${quality}&size=${SIZES[size]}`, {
           headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(15_000),
         });
         if (!res.ok || !/^image\//.test(res.headers.get('content-type') || '')) return null;

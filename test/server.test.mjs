@@ -65,6 +65,17 @@ test('answers the page and the ping', async () => {
   assert.deepEqual(await (await fetch(`${BASE}/api/ping`)).json(), { app: 'albion-profit-finder' });
 });
 
+test('sends the font the page brings along, and pictures in two sizes only', async () => {
+  const font = await fetch(`${BASE}/fonts/alegreya.woff2`);
+  assert.deepEqual([font.status, font.headers.get('content-type')], [200, 'font/woff2']);
+  // From disk, so the render service of the game is not asked for anything.
+  await fs.mkdir(path.join(dir, 'icons'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'icons', 'T4_BAG.1.png'), 'small');
+  await fs.writeFile(path.join(dir, 'icons', 'T4_BAG.1.large.png'), 'large');
+  const text = async (q) => { const res = await fetch(`${BASE}/icon/T4_BAG.png?${q}`); return res.ok ? res.text() : res.status; };
+  assert.deepEqual([await text('q=1'), await text('q=1&size=large'), await text('q=1&size=huge'), await text('q=1&size=constructor')], ['small', 'large', 404, 404]);
+});
+
 test('says when a newer version is out, and only that', async () => {
   let state;
   for (let i = 0; i < 30 && !state?.update; i++) {
@@ -129,4 +140,25 @@ test('saves settings from its own page', async () => {
   assert.equal(JSON.parse(r.text).settings.budget, 1_234_567);
   const saved = JSON.parse(await fs.readFile(path.join(dir, 'settings.json'), 'utf8'));
   assert.equal(saved.premium, false);
+});
+
+test('the plans, the alerts and the log answer, and a mistake changes nothing', async () => {
+  const get = (p) => fetch(BASE + p).then((r) => r.json());
+  const say = (p, body) => fetch(BASE + p, { method: 'POST', headers: { 'content-type': 'application/json', origin: BASE }, body: JSON.stringify(body) });
+  const day = await get('/api/day?trips=1&wait=0');
+  assert.ok(Array.isArray(day.steps) && Array.isArray(day.trips));
+  assert.ok(Array.isArray((await get('/api/trip?stops=1&wait=0')).trips));
+  assert.ok(Array.isArray((await get('/api/next?goal=10&wait=0')).specs));
+  assert.deepEqual(await get('/api/alerts'), []);
+  const alert = { id: 'a1', kind: 'price', server: 'europe', item: 'T4_BURDOCK', when: 'below', amount: 600 };
+  const list = await (await say('/api/alerts', { alerts: [alert] })).json();
+  assert.deepEqual([list.length, list[0].name], [1, 'Crenellated Burdock']);
+  assert.match((await get('/api/state')).news[0].text, /^For sale in Lymhurst for 500/);
+  assert.equal((await say('/api/alerts', { alerts: [{ ...alert, amount: -1 }] })).status, 400);
+  assert.equal((await get('/api/alerts')).length, 1);
+  assert.equal((await say('/api/log', { id: 'x' })).status, 400);
+  const log = await (await say('/api/log', { id: 'x', at: 5, name: 'Chests', spent: 0, earned: 100, done: true })).json();
+  assert.deepEqual([log.total.count, log.total.profit], [1, 100]);
+  assert.equal((await fetch(`${BASE}/api/log`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://evil.example' }, body: '{}' })).status, 403);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'log.json'), 'utf8')).entries.map((e) => e.name), ['Chests']);
 });

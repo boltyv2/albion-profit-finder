@@ -40,16 +40,22 @@ export function age(min) {
 export const ageEl = (min) => h('span', { class: `age num ${min > 720 ? 'old' : min > 120 ? 'mid' : ''}` }, age(min));
 const cityClass = (city) => `city-${city.toLowerCase().replace(/[^a-z]+/g, '-')}`;
 export const flag = (city) => h('span', { class: `flag ${cityClass(city)}`, 'aria-hidden': 'true' });
-export const stop = (city, extra) => h('span', { class: `stop ${cityClass(city)}` }, flag(city), h('span', { class: 'where' }, city), extra ? h('small', {}, extra) : null);
+/** A place with its pennant. `as` is the city or kind of place whose colour it wears, when it has a name of its own. */
+export const stop = (city, extra, as) => h('span', { class: `stop ${cityClass(as || city)}` }, flag(as || city), h('span', { class: 'where' }, city), extra ? h('small', {}, extra) : null);
 
 /** "6.1" in the colours the game itself gives that tier and enchantment. */
 export const level = (tier, ench) => h('span', { class: 'level' }, h('span', { class: `t${tier}` }, String(tier)), h('span', { class: `e${ench}` }, `.${ench}`));
 
 export const QUALITY = ['', 'Normal', 'Good', 'Outstanding', 'Excellent', 'Masterpiece'];
 
-export function pic(id, q = 1) {
-  const img = h('img', { src: `/icon/${encodeURIComponent(id)}.png?q=${q}`, alt: '', loading: 'lazy', width: 42, height: 42 });
+export function pic(id, q = 1, large = false) {
+  const img = h('img', { src: `/icon/${encodeURIComponent(id)}.png?q=${q}`, alt: '', loading: 'lazy', width: 40, height: 40 });
   img.addEventListener('error', () => { img.style.visibility = 'hidden'; });
+  if (large) {
+    const big = new Image();
+    big.onload = () => { img.src = big.src; };
+    big.src = `/icon/${encodeURIComponent(id)}.png?q=${q}&size=large`;
+  }
   return img;
 }
 
