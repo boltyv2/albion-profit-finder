@@ -26,6 +26,7 @@ export function offer(p, i, q, from, to, { buy = 'now', sell = 'order', safe = p
   return {
     i, q, from, to, how: sell, cost: b.cost, gross: out.price, net: out.net, profit: out.net - b.cost, vol, at: Math.min(b.at, out.at),
     tag: same ? (b.how === 'order' ? 'Buy and sell orders' : 'Relist') : '', hauls: [{ from, to, kg: it.w }],
+    orders: b.how === 'order' ? [{ id: it.id, city: from, n: 1, each: b.cost }] : undefined,
     plan: {
       needs: b.how === 'now' ? [{ id: it.id, city: from, q, n: 1 }] : [], fixed: b.how === 'now' ? 0 : b.cost,
       sale: { id: it.id, city: to, q, how: sell, n: 1, net: out.net, price: out.price, safe: out.safe, relist: same && b.how === 'now' && !out.own },
@@ -39,7 +40,8 @@ export function offer(p, i, q, from, to, { buy = 'now', sell = 'order', safe = p
   };
 }
 
-export function find(p, { buy = 'now', sell = 'order', route = 'any' } = {}) {
+/** apart: every pair of cities that pays, instead of the best one for each item. */
+export function find(p, { buy = 'now', sell = 'order', route = 'any', apart = false } = {}) {
   const { game } = p;
   const rows = [];
   game.items.forEach((it, i) => {
@@ -53,8 +55,10 @@ export function find(p, { buy = 'now', sell = 'order', route = 'any' } = {}) {
           const row = offer(p, i, q, from, to, { buy, sell });
           if (!row || row.profit <= 0) continue;
           const units = p.units({ cost: row.cost, weight: it.w, vol: row.vol, moved: !same });
-          if (!units || (best && best.total >= row.profit * units)) continue;
-          best = { ...row, units, total: row.profit * units };
+          if (!units) continue;
+          const total = row.profit * units;
+          if (apart) rows.push({ ...row, units, total });
+          else if (!best || p.weigh(best.total, best.at) < p.weigh(total, row.at)) best = { ...row, units, total };
         }
       }
       if (best) rows.push(best);

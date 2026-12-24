@@ -1,7 +1,8 @@
 // Runs a view: find, filter, check against the order book, sort and shape for the page.
-import { CITIES, RESTS } from '../config.js';
+import { CITIES, FRESH_HOURS, MINOR, RESTS } from '../config.js';
 import { booksFor, checkPlaces } from '../depth.js';
 import { Pricing } from '../pricing.js';
+import { canLose, minutesOf } from '../road.js';
 import * as craft from './craft.js';
 import * as farm from './farm.js';
 import * as flips from './flips.js';
@@ -34,9 +35,44 @@ const CHOICES = {
 const MINE = /^(hideout|island):[a-z0-9]{1,12}$/;
 const SORTS = {
   total: (r) => r.total, profit: (r) => r.profit, roi: (r) => r.roi, perFocus: (r) => r.perFocus || 0, vol: (r) => r.vol ?? Infinity,
-  age: (r) => -r.age, cost: (r) => -r.cost, perKg: (r) => r.perKg || 0,
+  age: (r) => -r.age, cost: (r) => -r.cost, perKg: (r) => r.perKg || 0, perHour: (r) => r.perHour ?? -Infinity, lose: (r) => r.lose ?? Infinity,
 };
 const CHECK_TOP = 120;
+const A_LIST = 10; // A shorter one is a glance at the best, not a list to go through.
+
+/** What follows from the numbers of a result: how good and how old they are, how long it takes and what can go wrong. */
+export function judge(p, r) {
+  r.roi = r.cost > 0 ? r.profit / r.cost : 0;
+  r.age = p.age(r.at);
+  // Good enough to count on. Anything older has to be looked at in the game first.
+  r.fresh = r.checked !== false && r.age <= FRESH_HOURS * 60;
+  r.minutes = minutesOf(p.s, r);
+  r.perHour = r.minutes && r.total / r.minutes * 60;
+  r.lose = canLose(r);
+  return r;
+}
+
+/** The prices of a result that are old enough to look at in the game first, the ones with most silver behind them on top. */
+export function oldPrices(p, r) {
+  const { plan } = r;
+  const seen = new Set();
+  // Better quality and journals come on top of the deal, which does not stand or fall with their prices.
+  const counts = (ref) => !plan?.sale.id || (p.game.items[ref.i].id === plan.sale.id && ref.q === plan.sale.q) || [...plan.needs, ...(r.orders || [])].some((x) => x.id === p.game.items[ref.i].id);
+  return r.lines(r.actual).filter(({ ref, silver }) => ref?.at && p.age(ref.at) > FRESH_HOURS * 60 && Math.abs(silver) > MINOR * r.profit && counts(ref))
+    .sort((a, b) => Math.abs(b.silver) - Math.abs(a.silver)).map((l) => l.ref).filter((x) => { const k = `${x.side} ${x.i} ${x.q} ${x.city}`; return !seen.has(k) && seen.add(k); });
+}
+
+/**
+ * The first `n` of a sorted list, those with fresh prices on top. Old ones keep a third of a long list, because the best of them
+ * are worth a look in the game. A short one has a place for them when nothing fresh is as good.
+ */
+export function freshFirst(rows, n) {
+  const fresh = rows.filter((r) => r.fresh);
+  const old = rows.filter((r) => !r.fresh);
+  const kept = Math.max(n - fresh.length, n >= A_LIST ? Math.floor(n / 3) : fresh.length && old[0]?.total > fresh[0].total ? 1 : 0);
+  const some = old.slice(0, kept);
+  return [...fresh.slice(0, n - some.length), ...some];
+}
 
 export function readQuery(view, q) {
   const options = { ...VIEWS[view].options };
@@ -80,22 +116,21 @@ export async function run(view, query, { game, market, settings, books, now, unt
   const q = readQuery(view, query);
   const v = VIEWS[view];
   const p = new Pricing(game, market, settings, { maxAgeHours: q.maxAgeHours, now, taxed: q.options.tax !== false });
-  let rows = v.finder.find(p, q.options).filter((r) => (!q.key || keyOf(game, r) === q.key) && keep(game, r, q));
+  let rows = v.finder.find(p, q.options).filter((r) => (!q.key || keyOf(game, r) === q.key) && !p.hides(r.i) && keep(game, r, q));
   let plan;
   if (v.finder.plan) {
     if (!q.key) plan = v.finder.plan(p, rows, q.options, q.shop);
     rows = bestOfEach(rows);
-    for (const r of plan || []) { r.roi = r.cost > 0 ? r.profit / r.cost : 0; r.age = p.age(r.at); }
+    for (const r of plan || []) judge(p, r);
   }
-  for (const r of rows) r.roi = r.cost > 0 ? r.profit / r.cost : 0;
-  for (const r of rows) r.age = p.age(r.at);
+  for (const r of rows) judge(p, r);
   const by = (a, b) => SORTS[q.sort](b) - SORTS[q.sort](a) || b.total - a.total;
   rows.sort(by);
   let found = rows.length;
   let error;
   let ready = true;
   if (v.checked && books) {
-    const top = rows.slice(0, Math.max(CHECK_TOP, q.limit));
+    const top = freshFirst(rows, Math.max(CHECK_TOP, q.limit));
     const ids = top.flatMap(booksFor);
     try {
       ready = await inTime(books.load(settings.server, ids), until - Date.now());
@@ -103,26 +138,29 @@ export async function run(view, query, { game, market, settings, books, now, unt
       error = err.message;
     }
     rows = top.map((r) => (books.has(booksFor(r)) ? checkPlaces(p, books, r) : { ...r, unchecked: true })).filter(Boolean);
-    for (const r of rows) r.roi = r.cost > 0 ? r.profit / r.cost : 0;
-    for (const r of rows) r.age = p.age(r.at); // It may have moved to another city, with prices of another age.
+    for (const r of rows) judge(p, r); // It may have moved to another city, with prices of another age.
     rows = rows.filter((r) => r.always || r.roi >= q.minRoi);
     rows.sort(by);
     if (found <= top.length) found = rows.length;
   }
   // The same result can be reached from two starting points. The first one is the better one.
   const seen = new Set();
-  rows = rows.map((r) => shape(game, p, r)).filter((r) => !seen.has(r.key) && seen.add(r.key));
-  rows = rows.slice(0, q.limit);
+  rows = freshFirst(rows.filter((r) => !seen.has(keyOf(game, r)) && seen.add(keyOf(game, r))), q.limit).map((r) => shape(game, p, r));
   return { found, error, pending: ready ? 0 : rows.filter((r) => r.unchecked).length, rows, plan: plan?.length ? plan.map((r) => shape(game, p, r)) : undefined };
 }
 
 /** The best island for each crop or journal. */
 function bestOfEach(rows) {
   const best = new Map();
-  for (const r of rows) if (!(best.get(r.key)?.total >= r.total)) best.set(r.key, r);
+  for (const r of rows) {
+    const b = best.get(r.key);
+    // Where it makes no difference, the journal had better come from the same city.
+    if (!b || r.total > b.total || (r.total === b.total && b.supply && !r.supply)) best.set(r.key, r);
+  }
   return [...best.values()];
 }
 
+const FALLING = -0.1; // A price that has come down this much is worth a warning.
 const keyOf = (game, r) => r.key || `${game.items[r.i].id}-${r.q}`;
 
 function keep(game, r, q) {
@@ -143,15 +181,21 @@ function keep(game, r, q) {
 export function shape(game, p, r) {
   const it = game.items[r.i];
   const silver = (x) => (x === undefined ? undefined : Math.round(x * 100) / 100);
-  const ref = ({ i, city, ...x }) => ({ ...x, id: game.items[i].id, name: game.items[i].name, graded: game.items[i].q > 1, city: city === null ? '' : CITIES[city] });
+  const ref = ({ i, city, at, ...x }) => ({ ...x, age: at ? p.age(at) : undefined, id: game.items[i].id, name: game.items[i].name, graded: game.items[i].q > 1, city: city === null ? '' : CITIES[city] });
   const listing = (b) => { const i = game.byId.get(b.id); return ref(p.ref({ side: 'ask', city: b.city, q: b.q, price: p.m.ask[p.m.slot(i, b.city, b.q)] }, i)); };
+  // Goods that are getting cheaper bring less than the average of the week says.
+  const trend = r.to >= 0 && r.plan?.sale.id ? p.m.trend[p.m.slot(game.byId.get(r.plan.sale.id), r.to, r.plan.sale.q)] : 0;
   return {
     key: keyOf(game, r), id: it.id, name: r.name || it.name, tier: it.tier, ench: it.ench, q: r.q, maxQ: it.q, shop: it.shop,
     from: r.where || (r.from >= 0 ? CITIES[r.from] : null), flag: r.flag, phrase: r.phrase, supply: r.supply, to: r.to >= 0 ? CITIES[r.to] : null, how: r.how, tag: r.tag || '', note: r.note || '',
     cost: silver(r.cost), gross: silver(r.gross), price: silver(r.plan?.sale.relist ? r.gross : r.plan?.sale.price), net: silver(r.net), profit: silver(r.profit), roi: Math.round(r.roi * 1e4) / 1e4,
     units: r.units, total: Math.round(r.total), age: r.age, vol: Number.isFinite(r.vol) ? Math.round(r.vol * 10) / 10 : null,
-    makes: r.makes, load: r.load, perKg: silver(r.perKg), perFocus: silver(r.perFocus), focusCost: silver(r.focusCost), focused: r.focused, days: r.days, ground: r.ground?.id, places: r.ground?.mine ? r.ground.places : undefined, checked: r.checked ?? null, unchecked: r.unchecked, sellDown: r.sellDown,
-    journals: r.journals, buys: r.buys?.map((b) => ({ ...b, city: CITIES[b.city], name: game.items[game.byId.get(b.id)].name, ref: listing(b) })),
+    makes: r.makes, load: r.load, perKg: silver(r.perKg), perFocus: silver(r.perFocus), focusCost: silver(r.focusCost), focused: r.focused, days: r.days, ground: r.ground?.id, places: r.ground?.mine ? r.ground.places : undefined,
+    fresh: r.fresh, old: r.fresh === false ? oldPrices(p, r).map(ref) : undefined, minutes: r.minutes, perHour: r.perHour && Math.round(r.perHour), lose: r.lose, falling: trend <= FALLING ? trend : undefined,
+    crew: r.crew?.kind && { name: r.crew.name, tier: r.crew.tier }, checked: r.checked ?? null, unchecked: r.unchecked, sellDown: r.sellDown,
+    journals: r.journals, buys: r.buys?.map((b, k) => ({ ...b, each: silver(r.actual?.paid[k]), city: CITIES[b.city], name: game.items[game.byId.get(b.id)].name, ref: listing(b) })),
+    // What is bought by placing an order of your own, for all units together.
+    orders: r.orders?.map((o) => ({ id: o.id, city: CITIES[o.city], amount: Math.ceil(o.n * r.units - 1e-9), each: silver(o.each) })),
     spent: silver(r.spent), earned: silver(r.earned), lines: r.lines(r.actual).map((l) => ({ ...l, silver: silver(l.silver), ref: l.ref && ref(l.ref) })),
   };
 }

@@ -7,7 +7,7 @@ import path from 'node:path';
 import test, { after, before } from 'node:test';
 import { game } from './helpers.mjs';
 import { GAME_FILE } from '../src/gamedata.js';
-import { Market } from '../src/market.js';
+import { HISTORY_FORMAT, Market } from '../src/market.js';
 
 const PORT = 8319;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -41,7 +41,7 @@ before(async () => {
   m.pricesAt = Date.now();
   m.historyAt = Date.now();
   const target = path.join(dir, 'cache', 'europe.bin');
-  const head = Buffer.from(JSON.stringify({ key: m.key, pricesAt: m.pricesAt, historyAt: m.historyAt, gold: null, festivities: [] }));
+  const head = Buffer.from(JSON.stringify({ key: m.key, history: HISTORY_FORMAT, pricesAt: m.pricesAt, historyAt: m.historyAt, gold: null, festivities: [] }));
   const size = Buffer.alloc(4);
   size.writeUInt32LE(head.length);
   await fs.writeFile(target, Buffer.concat([size, head, ...Market.ARRAYS.map((k) => Buffer.from(m[k].buffer))]));
@@ -146,7 +146,7 @@ test('the plans, the alerts and the log answer, and a mistake changes nothing', 
   const get = (p) => fetch(BASE + p).then((r) => r.json());
   const say = (p, body) => fetch(BASE + p, { method: 'POST', headers: { 'content-type': 'application/json', origin: BASE }, body: JSON.stringify(body) });
   const day = await get('/api/day?trips=1&wait=0');
-  assert.ok(Array.isArray(day.steps) && Array.isArray(day.trips));
+  assert.ok(Array.isArray(day.steps) && Array.isArray(day.stops) && Array.isArray(day.looks));
   assert.ok(Array.isArray((await get('/api/trip?stops=1&wait=0')).trips));
   assert.ok(Array.isArray((await get('/api/next?goal=10&wait=0')).specs));
   assert.deepEqual(await get('/api/alerts'), []);
@@ -161,4 +161,29 @@ test('the plans, the alerts and the log answer, and a mistake changes nothing', 
   assert.deepEqual([log.total.count, log.total.profit], [1, 100]);
   assert.equal((await fetch(`${BASE}/api/log`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://evil.example' }, body: '{}' })).status, 403);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'log.json'), 'utf8')).entries.map((e) => e.name), ['Chests']);
+});
+
+test('a backup goes out and comes back, and nothing else is taken for one', async () => {
+  const get = (p) => fetch(BASE + p).then((r) => r.json());
+  const say = (p, body, origin = BASE) => fetch(BASE + p, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify(body) });
+  await say('/api/settings', { budget: 777, hidden: ['T4_BAG'] });
+  await say('/api/log', { id: 'keep', at: 5, name: 'Kept', spent: 0, earned: 1, done: true });
+  const res = await fetch(`${BASE}/api/backup`);
+  assert.match(res.headers.get('content-disposition'), /^attachment; filename="albion-profit-finder-\d{4}-\d\d-\d\d\.json"$/);
+  const backup = await res.json();
+  assert.equal(backup.folder, undefined, 'it does not say where the program stands');
+  await say('/api/settings', { budget: 1, hidden: [] });
+  await say('/api/log', { id: 'keep', gone: true });
+  assert.equal((await say('/api/backup', { backup: { settings: {} } })).status, 400);
+  assert.equal((await say('/api/backup', {})).status, 400, 'there is no copy from another folder here');
+  assert.equal((await say('/api/backup', { backup }, 'http://evil.example')).status, 403);
+  const state = await (await say('/api/backup', { backup })).json();
+  assert.deepEqual([state.settings.budget, state.hidden.map((x) => x.name), state.found], [777, ["Adept's Bag"], null]);
+  assert.ok((await get('/api/log')).entries.some((e) => e.name === 'Kept'));
+});
+
+test('how old a price is now, for the list of what to look at first', async () => {
+  const get = (p) => fetch(BASE + p).then((r) => r.json());
+  const [x, ...rest] = await get(`/api/ages?${new URLSearchParams([['of', 'ask|T4_BURDOCK|1|Lymhurst'], ['of', 'ask|T4_BURDOCK|9|Lymhurst'], ['of', 'constructor|T4_BURDOCK|1|Lymhurst'], ['of', 'bid|T4_BURDOCK|1|Lymhurst'], ['of', 'x']])}`);
+  assert.deepEqual([x.key, x.price, x.fresh, rest], ['ask|T4_BURDOCK|1|Lymhurst', 500, true, []]);
 });

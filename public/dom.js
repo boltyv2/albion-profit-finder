@@ -21,6 +21,8 @@ export function amount(text) {
   const n = unit ? Number(m[1].replace(',', '.').replace(/\s/g, '')) * unit : Number(m[1].replace(/[,\s]/g, ''));
   return Number.isFinite(n) ? n : null;
 }
+/** A list the way it is said: "ore, wood and hide". */
+export const and = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0] || '');
 export const small = (n) => (n >= 10 || Number.isInteger(n) ? silver(n) : n.toLocaleString('en-US', { maximumFractionDigits: 1 }));
 export const percent = (x) => `${Math.round(x * 100).toLocaleString('en-US')}%`;
 /** 0.025 as "2.5%". */
@@ -37,7 +39,27 @@ export function age(min) {
   if (min < 60 * 48) return `${Math.round(min / 60)} h`;
   return `${Math.round(min / 1440)} days`;
 }
-export const ageEl = (min) => h('span', { class: `age num ${min > 720 ? 'old' : min > 120 ? 'mid' : ''}` }, age(min));
+/** "Blacksmith" for one or more: "1 blacksmith", "3 mercenaries", "2 fishermen". */
+export function people(name, n) {
+  const one = name.toLowerCase();
+  return `${silver(n)} ${n === 1 ? one : one.endsWith('man') ? one.replace(/man$/, 'men') : one.endsWith('y') ? one.replace(/y$/, 'ies') : `${one}s`}`;
+}
+/** Minutes a price stays fresh, as in src/config.js. An older one has to be looked at in the game first. */
+export const FRESH = 180;
+export const ageEl = (min) => h('span', { class: `age num ${min > 720 ? 'old' : min > FRESH ? 'mid' : ''}` }, age(min));
+/** Minutes as something to say: "25 minutes", "1 hour 20 minutes". */
+export function lasting(min) {
+  const [hours, rest] = [Math.floor(min / 60), Math.round(min % 60)];
+  const some = (n, what) => (n ? `${n} ${what}${n > 1 ? 's' : ''}` : '');
+  return [some(hours, 'hour'), some(rest, 'minute')].filter(Boolean).join(' ') || 'no time';
+}
+/** The part of the trips that may go wrong, on the safe side: 0.21 is "1 in 5", 0.7 is "2 in 3". */
+export function oneIn(part) {
+  if (part < 0.005) return 'none';
+  if (part < 0.5) return `1 in ${Math.ceil(1 / part - 1e-9)}`;
+  const [n, of] = [[9, 10], [4, 5], [3, 4], [2, 3], [1, 2]].find(([a, b]) => a / b <= part + 1e-9);
+  return `${n} in ${of}`;
+}
 const cityClass = (city) => `city-${city.toLowerCase().replace(/[^a-z]+/g, '-')}`;
 export const flag = (city) => h('span', { class: `flag ${cityClass(city)}`, 'aria-hidden': 'true' });
 /** A place with its pennant. `as` is the city or kind of place whose colour it wears, when it has a name of its own. */

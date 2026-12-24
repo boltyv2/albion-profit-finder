@@ -1,16 +1,18 @@
 // The player's islands and hideouts: as many as they have, each with its own level, plots, labourers and fee.
-import { flag, get, h, percent, seg, silver, toast } from './dom.js';
+import { and, flag, get, h, percent, pic, seg, silver, toast } from './dom.js';
 import { category, PAGES, RESTS } from './views.js';
 
 const ISLAND_LEVELS = [1, 2, 3, 4, 5, 6];
 const HIDEOUT_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const TIERS = [2, 3, 4, 5, 6, 7, 8];
 const MOST = { islands: 30, hideouts: 15 };
-const and = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0] || '');
+// The kinds of labourers by what they bring back, with the keys the program uses.
+const KINDS = [['Raw materials', ['WOOD', 'STONE', 'ORE', 'FIBER', 'HIDE', 'FISHING']], ['Refined materials', ['WARRIOR', 'HUNTER', 'MAGE', 'TOOLMAKER']], ['Silver', ['MERCENARY']]];
 const lower = (cats) => cats.map((c) => category(c).toLowerCase());
 const pct = (x) => `${Number((x * 100).toFixed(1))}%`;
 
 export async function placesPage(main, app, save) {
-  let info = { zones: [], gives: {}, cities: {}, guildCities: [] };
+  let info = { zones: [], gives: {}, cities: {}, guildCities: [], labourers: {} };
   const lists = { islands: h('div', { class: 'mine-list' }), hideouts: h('div', { class: 'mine-list' }) };
   const total = h('p', { class: 'dim' });
   const zones = h('datalist', { id: 'zones' });
@@ -27,14 +29,14 @@ export async function placesPage(main, app, save) {
     });
     return queue;
   };
-  const update = (kind, id, patch) => change(kind, (list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  const update = (kind, id, patch) => change(kind, (list) => list.map((x) => (x.id === id ? { ...x, ...(typeof patch === 'function' ? patch(x) : patch) } : x)));
 
   const field = (label, control, after) => h('label', {}, label, h('span', { class: 'with' }, control, after || null));
   const choice = (options, value, onpick) => h('select', { class: 'field', onchange: (e) => onpick(e.target.value) },
     options.map((o) => h('option', { value: o, selected: String(o) === String(value) }, String(o))));
 
-  /** The parts every place has: its name, a way to remove it, and the fee. `sync` shows what was really saved. */
-  function block(kind, id, fields, about, sync) {
+  /** The parts every place has: its name, a way to remove it, and the fee. `more` comes below them, and `sync` shows what was really saved. */
+  function block(kind, id, { fields, more, about, sync }) {
     const mine = () => shown(kind).find((x) => x.id === id);
     const raw = () => app.state.settings[kind].find((x) => x.id === id);
     const mark = h('span', { class: 'mark' });
@@ -68,17 +70,91 @@ export async function placesPage(main, app, save) {
     const set = async (patch) => { await update(kind, id, patch); show(); };
     const el = h('section', { class: 'mine-place' }, h('div', { class: 'top-line' }, mark, name, remove),
       h('div', { class: 'filters' }, fields({ set, raw, mine, number }), number('fee', 'Station fee per 100 nutrition'),
-        h('label', {}, h('span', { class: 'check' }, craft, 'Compare when crafting'))), text);
+        h('label', {}, h('span', { class: 'check' }, craft, 'Compare when crafting'))), more?.({ set, raw, mine }) || null, text);
     show();
     return el;
+  }
+
+  /** Which kinds of labourers an island has: how many of each, their tier and what they bring back. */
+  function crewBox({ set, raw, mine }) {
+    const body = h('tbody', {});
+    const table = h('table', { class: 'crew' }, h('thead', {}, h('tr', {}, ['Kind', 'Tier', 'How many', 'Yield, %', ''].map((t) => h('th', { scope: 'col' }, t)))), body);
+    const help = h('p', { class: 'dim' }, 'The yield is for a journal of their own tier. For each tier the journal is lower they bring back 50 points more, up to 150%. A labourer never takes a journal above their own tier.');
+    const left = h('span', { class: 'dim' });
+    const rest = () => raw().labourers - raw().crew.reduce((n, w) => n + w.n, 0);
+    const change = async (k, patch) => {
+      let room;
+      await set((x) => {
+        // Never at the cost of the other kinds.
+        room = mine().most - x.crew.reduce((n, w, m) => n + (m === k ? 0 : w.n), 0);
+        return { crew: x.crew.map((w, m) => (m === k ? { ...w, ...patch, n: Math.min(patch.n ?? w.n, room) } : w)) };
+      });
+      if (patch.n > room) toast(`There is only room for ${silver(room)} of these`);
+    };
+    let rows = [];
+    const row = (k) => {
+      const picture = h('span', {});
+      const kind = h('select', { class: 'field', 'aria-label': 'Kind of labourer', onchange: (e) => change(k, { kind: e.target.value }) },
+        KINDS.map(([label, list]) => h('optgroup', { label }, list.map((t) => h('option', { value: t }, info.labourers[t])))));
+      const tier = h('select', { class: 'field', 'aria-label': 'Tier', onchange: (e) => change(k, { tier: Number(e.target.value) }) }, TIERS.map((t) => h('option', { value: t }, String(t))));
+      const number = (key, label, min, max) => h('input', {
+        class: 'field small num', type: 'number', min, max, step: 1, 'aria-label': label,
+        onchange: (e) => change(k, { [key]: Math.max(min, Math.round(Number(e.target.value)) || min) }),
+      });
+      const n = number('n', 'How many', 1);
+      const brings = number('yield', 'Yield in percent', 50, 150);
+      const remove = h('button', { class: 'btn plain', type: 'button', onclick: () => set((x) => ({ crew: x.crew.filter((w, m) => m !== k) })) }, 'Remove');
+      let shown = '';
+      return {
+        el: h('tr', {}, h('td', {}, h('span', { class: 'who' }, picture, kind)), h('td', {}, tier), h('td', {}, n), h('td', {}, brings), h('td', {}, remove)),
+        kind,
+        sync(w) {
+          kind.value = w.kind;
+          tier.value = String(w.tier);
+          n.value = w.n;
+          brings.value = w.yield;
+          remove.setAttribute('aria-label', `Remove the ${info.labourers[w.kind]} row`);
+          const id = `T${w.tier}_JOURNAL_${w.kind}_FULL`;
+          if (id !== shown) picture.replaceChildren(pic(shown = id));
+        },
+      };
+    };
+    const add = h('button', {
+      class: 'btn', type: 'button', onclick: async () => {
+        const free = rest() || (raw().labourers < mine().most ? 1 : 0);
+        if (!free) { toast('There is no room for more. Lower one of the others first'); return; }
+        const last = raw().crew.at(-1);
+        const used = new Set(raw().crew.map((w) => w.kind));
+        const kind = KINDS.flatMap(([, list]) => list).find((t) => !used.has(t)) || 'WOOD';
+        await set((x) => ({ crew: [...x.crew, { kind, tier: last?.tier || 5, n: free, yield: last?.yield || x.yield }] }));
+        rows.at(-1)?.kind.focus();
+      },
+    }, 'Add a kind of labourer');
+    return {
+      el: h('div', { class: 'crew-box' }, h('div', { class: 'scroll' }, table), help, h('p', { class: 'crew-add' }, add, left)),
+      sync() {
+        const { crew } = raw();
+        if (rows.length !== crew.length) {
+          rows = crew.map((w, k) => row(k));
+          body.replaceChildren(...rows.map((r) => r.el));
+        }
+        crew.forEach((w, k) => rows[k].sync(w));
+        table.hidden = help.hidden = !crew.length;
+        const n = rest();
+        left.textContent = !n ? '' : crew.length ? `${silver(n)} more ${n === 1 ? 'has' : 'have'} no kind yet. For those the program picks what pays best.`
+          : 'Until you say what kinds you have, the program picks what pays best.';
+      },
+    };
   }
 
   function island(x) {
     const farmMost = h('small', {});
     const labourMost = h('small', {});
     let farm;
+    let anyYield;
+    let crew;
     let menus; // City and level are made again when a change limits them.
-    return block('islands', x.id, ({ set, raw, mine, number }) => {
+    const fields = ({ set, raw, mine, number }) => {
       // When every plot was a farm, a new level fills up as well.
       const resize = (patch) => set({ ...patch, ...(!raw().guild && raw().farm === mine().plots ? { farm: 99 } : {}) });
       const city = h('span', {});
@@ -88,22 +164,30 @@ export async function placesPage(main, app, save) {
         city.replaceChildren(choice(raw().guild ? info.guildCities : cities, raw().city, (v) => set({ city: v })));
         level.replaceChildren(choice(ISLAND_LEVELS, raw().level, (v) => resize({ level: Number(v) })));
       };
+      anyYield = number('yield', 'Labourer yield, %');
       return [
         h('fieldset', {}, h('legend', {}, 'Whose'), seg([[false, 'My own'], [true, 'Guild']], raw().guild, (v) => set({ guild: v, farm: v ? 0 : 99 }), 'Whose island')),
-        field('City', city), field('Level', level), farm, number('labourers', 'Labourers', labourMost), number('yield', 'Labourer yield, %'),
+        field('City', city), field('Level', level), farm, number('labourers', 'Labourers', labourMost), anyYield,
       ];
-    }, (m) => islandText(m, info.cities[m.city], app.state.settings.cities), (m, r) => {
+    };
+    const more = (tools) => { crew = crewBox(tools); return crew.el; };
+    const about = (m) => islandText(m, info.cities[m.city], app.state.settings.cities);
+    return block('islands', x.id, { fields, more, about, sync: (m, r) => {
       menus();
+      crew.sync();
       farm.hidden = r.guild;
+      // Those with a kind have a yield of their own.
+      anyYield.firstChild.textContent = r.crew.length ? 'Yield of the rest, %' : 'Labourer yield, %';
+      anyYield.hidden = r.crew.length > 0 && r.crew.reduce((n, w) => n + w.n, 0) >= r.labourers;
       farmMost.textContent = `of ${m.plots}`;
       labourMost.textContent = `of ${m.most}`;
-    });
+    } });
   }
 
   const known = () => new Map(info.zones.map(([name]) => [name.toLowerCase(), name]));
   function hideout(x) {
     let zone;
-    return block('hideouts', x.id, ({ set, raw }) => {
+    const fields = ({ set, raw }) => {
       zone = h('input', {
         class: 'field zone', type: 'search', list: 'zones', placeholder: 'Start typing', autocomplete: 'off', spellcheck: 'false',
         onchange: (e) => {
@@ -115,7 +199,9 @@ export async function placesPage(main, app, save) {
         },
       });
       return [field('Zone', zone), field('Power level', choice(HIDEOUT_LEVELS, raw().power, (v) => set({ power: Number(v) })))];
-    }, (m) => (m.here ? hideoutText(info.gives[m.id]) : [h('p', {}, 'Pick the zone it is in. The biome, the quality and the bonuses follow from that.')]), (m, r) => { zone.value = r.zone; });
+    };
+    const about = (m) => (m.here ? hideoutText(info.gives[m.id]) : [h('p', {}, 'Pick the zone it is in. The biome, the quality and the bonuses follow from that.')]);
+    return block('hideouts', x.id, { fields, about, sync: (m, r) => { zone.value = r.zone; } });
   }
 
   const draw = (kind) => lists[kind].replaceChildren(...(shown(kind).length ? shown(kind).map(kind === 'islands' ? island : hideout) : [h('p', { class: 'dim' }, kind === 'islands'
@@ -142,7 +228,7 @@ export async function placesPage(main, app, save) {
 
   main.replaceChildren(h('h1', {}, PAGES.places.name),
     h('p', { class: 'intro' }, 'Add every island and hideout you use. Farming, Labourers and the crafting pages count with them. Changes are saved as you make them.'), zones,
-    h('div', { class: 'mine-head' }, h('h2', {}, 'Islands'), total, add('islands', 'Add an island', () => ({ guild: false, city: cities.find((c) => app.state.settings.cities.includes(c)), level: 1, farm: 1, labourers: 0, yield: app.state.settings.labourYield, craft: false }))), lists.islands,
+    h('div', { class: 'mine-head' }, h('h2', {}, 'Islands'), total, add('islands', 'Add an island', () => ({ guild: false, city: cities.find((c) => app.state.settings.cities.includes(c)), level: 1, farm: 1, labourers: 0, crew: [], yield: app.state.settings.labourYield, craft: false }))), lists.islands,
     h('div', { class: 'mine-head' }, h('h2', {}, 'Hideouts'), add('hideouts', 'Add a hideout', () => ({ zone: '', power: 1, craft: true }))), lists.hideouts,
     h('div', { class: 'mine-head' }, h('h2', {}, 'Rests')), h('p', { class: 'dim' }, 'Tick one to have it compared with the cities every time you craft.'), rests);
   info = await get('/api/places').catch(() => info);

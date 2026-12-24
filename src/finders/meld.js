@@ -66,6 +66,7 @@ export function find(p, { buy = 'now', sell = 'order', sellWhere = 'any', city =
           needs: b.how === 'now' ? [{ id: meld.material, city: c, q: 1, n: meld.count }] : [], fixed: b.how === 'now' ? 0 : cost,
           sale: { how: 'order', n: 1, net, price: gross }, cap: profit > 0 ? p.cap({ most }) : 1,
         },
+        orders: b.how === 'order' ? [{ id: meld.material, city: c, n: meld.count, each: b.cost }] : undefined,
         aspect: meld.aspect, fragment, tier: meld.tier, key: `${meld.material}-${meld.aspect}`,
         note: known < pool.length ? `${pool.length - known} of ${pool.length} artefacts have no known price and count as zero.` : '',
         lines: (actual) => [

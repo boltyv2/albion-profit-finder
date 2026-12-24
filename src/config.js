@@ -44,4 +44,17 @@ export const plotsOf = (island) => (island.guild ? PLOTS.guild : PLOTS.own)[isla
 /** The most labourers there is room for: three in a house on every plot, and fifteen in the guild hall. */
 export const mostLabourers = (island) => (island.guild ? 15 + 3 * (plotsOf(island) - 1) : 3 * plotsOf(island));
 
+/** The kinds of labourers, by what the game files call their journals. */
+export const LABOURERS = {
+  WOOD: 'Lumberjack', STONE: 'Stonecutter', ORE: 'Prospector', FIBER: 'Cropper', HIDE: 'Gamekeeper', FISHING: 'Fisherman',
+  WARRIOR: 'Blacksmith', HUNTER: 'Fletcher', MAGE: 'Imbuer', TOOLMAKER: 'Tinker', MERCENARY: 'Mercenary',
+};
+
+/** Hours a price stays fresh. Older ones can still be right, but have to be looked at in the game first. */
+export const FRESH_HOURS = 3;
+/** A material that costs less than this part of the profit changes little when its price does, so how old that price is does not count. */
+export const MINOR = 0.05;
+/** What a deal with older prices counts for when it is held against one with fresh prices. */
+export const OLD_COUNTS = 0.5;
+
 export const RESTS = ["Arthur's Rest", "Merlyn's Rest", "Morgana's Rest"];

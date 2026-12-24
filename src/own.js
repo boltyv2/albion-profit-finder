@@ -33,12 +33,22 @@ export class OwnPrices {
 
   async load() {
     try {
-      const data = JSON.parse(await fs.readFile(this.file, 'utf8'));
-      for (const server of Object.keys(API_HOSTS)) {
-        const good = (Array.isArray(data[server]) ? data[server] : []).map((x) => cleanPrice(x)).filter((x) => x?.price);
-        if (good.length) this.servers.set(server, new Map(good.map((x) => [keyOf(x), x])));
-      }
+      this.read(JSON.parse(await fs.readFile(this.file, 'utf8')));
     } catch { /* None yet. */ }
+  }
+
+  /** Takes in what was saved, now or in a backup: a list for each server. */
+  read(data) {
+    this.servers.clear();
+    for (const server of Object.keys(API_HOSTS)) {
+      const good = (Array.isArray(data?.[server]) ? data[server] : []).slice(0, MOST).map((x) => cleanPrice(x)).filter((x) => x?.price);
+      if (good.length) this.servers.set(server, new Map(good.map((x) => [keyOf(x), x])));
+    }
+  }
+
+  async replace(data) {
+    this.read(data);
+    await this.save();
   }
 
   list(server) {

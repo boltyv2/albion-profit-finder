@@ -13,6 +13,7 @@ import { price, readNext, spend } from '../src/finders/nextspec.js';
 import * as nextspec from '../src/finders/nextspec.js';
 import { Taken } from '../src/finders/shared.js';
 import * as trip from '../src/finders/trip.js';
+import { clean } from '../src/settings.js';
 import { game, market, near, NOW, pricing, settings } from './helpers.mjs';
 
 const set = (m, id, city, v) => m.set(id, city, { now: NOW, ...v });
@@ -169,19 +170,53 @@ test('day: silver, focus and trips are never used twice', async () => {
   const plan = async (q, extra) => day.find(context(m, { cities, budget: 1e6, focusPerDay: 10_000, carry: 2000, ...extra }), day.readDay(q));
   const d = await plan({ trips: '2' });
   assert.ok(d.steps.length >= 3 && d.total > 0);
-  assert.ok(d.silver <= 1e6 && d.focus <= 10_000 && d.trips.length <= 2);
+  assert.ok(d.silver <= 1e6 && d.focus <= 10_000 && d.route.length <= 3);
   near(assert, d.silver, d.steps.reduce((s, r) => s + r.spent, 0), 0.01);
   near(assert, d.focus, d.steps.reduce((s, r) => s + (r.focusCost || 0) * r.units, 0), 0.01);
-  for (const t of d.trips) assert.ok(t.kg <= 2000 + 1e-6);
+  assert.equal(d.kg.length, d.route.length - 1);
+  for (const x of d.kg) assert.ok(x <= 2000 + 1e-6);
+  // Every step falls on the route in the order it is done: bought or made before it is sold.
+  for (const r of d.steps) assert.ok(r.stops.every((k, n) => d.route[k] === r.path[n] && (!n || k > r.stops[n - 1])));
   assert.equal(new Set(d.steps.map((r) => r.i)).size, d.steps.length, 'each thing once');
   const home = await plan({ trips: '0' });
-  assert.deepEqual([home.trips.length, home.steps.every((r) => r.from === r.to)], [0, true]);
+  assert.deepEqual([home.route.length, home.steps.every((r) => r.from === r.to && r.from === home.route[0])], [1, true]);
   assert.ok(home.total <= d.total);
   assert.equal((await plan({ trips: '2', focus: '0' })).focus, 0);
   assert.ok((await plan({ trips: '2' }, { budget: 50_000 })).silver <= 50_000);
 });
 
 /* ---------- Which spec next ---------- */
+
+test('day: each kind and tier of labourer gets a line of its own', async () => {
+  const m = market();
+  const j = game.journals.find((x) => x.id === 'T4_JOURNAL_WOOD');
+  set(m, 'T4_JOURNAL_WOOD_FULL', 'Martlock', { ask: 1000, vol: 1e5 });
+  for (const [id] of j.loot) set(m, id, 'Martlock', { avg: 200, vol: 1e7 });
+  const crew = [{ kind: 'WOOD', tier: 4, n: 3, yield: 100 }, { kind: 'WOOD', tier: 5, n: 2, yield: 100 }, { kind: 'ORE', tier: 8, n: 4, yield: 100 }];
+  const { islands } = clean({ islands: [{ id: 'a', city: 'Martlock', level: 6, crew }] });
+  const got = await day.find(context(m, { islands, focusPerDay: 0 }), day.readDay({}));
+  const lines = got.steps.filter((r) => r.view === 'labour').map((r) => [r.crew.name, r.crew.tier, r.units, r.tag]).sort((x, y) => x[1] - y[1]);
+  assert.deepEqual(lines, [['Lumberjack', 4, 3, '100% yield'], ['Lumberjack', 5, 2, '150% yield']]);
+});
+
+test('day: journals from another city take a trip, and what is there already fills the rest', async () => {
+  const m = market();
+  const j = game.journals.find((x) => x.id === 'T4_JOURNAL_WOOD');
+  set(m, 'T4_JOURNAL_WOOD_FULL', 'Martlock', { ask: 2000, vol: 1e5 });
+  set(m, 'T4_JOURNAL_WOOD_FULL', 'Thetford', { ask: 1000, vol: 15 });
+  for (const [id] of j.loot) set(m, id, 'Martlock', { avg: 200, vol: 1e7 });
+  const { islands } = clean({ islands: [{ id: 'a', city: 'Martlock', level: 6, crew: [{ kind: 'WOOD', tier: 4, n: 5, yield: 100 }] }] });
+  const got = async (q, extra) => {
+    const d = await day.find(context(m, { islands, focusPerDay: 0, carry: 1000, ...extra }), day.readDay(q));
+    const steps = d.steps.filter((r) => r.view === 'labour');
+    for (const r of steps) near(assert, r.spent, r.units * r.cost);
+    return [steps.map((r) => [r.supply || 'here', r.units]).sort(), d.route.length - 1];
+  };
+  assert.deepEqual(await got({}), [[['Thetford', 3], ['here', 2]], 1]);
+  assert.deepEqual(await got({ trips: '0' }), [[['here', 5]], 0]);
+  assert.deepEqual(await got({}, { carry: 1 }), [[['Thetford', 2], ['here', 3]], 1], 'three journals weigh more than a kilo');
+  assert.deepEqual((await got({}, { budget: 2500 }))[0], [['Thetford', 2]]);
+});
 
 test('focus goes where a point earns most, and no further than what sells', () => {
   const rows = [{ perFocus: 2, focusCost: 100, room: 1000 }, { perFocus: 5, focusCost: 50, room: 40 }, { perFocus: -1, focusCost: 1, room: 1e9 }];

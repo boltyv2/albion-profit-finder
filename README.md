@@ -16,17 +16,19 @@ For Windows 10 and 11.
 
 If Windows still says "Windows protected your PC": the program is not signed, so Windows does not know who made it. If you got it from this page, choose **More info** and then **Run anyway**. If your antivirus names an actual threat, do not run it, and report it under Issues.
 
-**Updating:** the program shows a message at the top when a new version is out. Close it, extract the new ZIP to the same place and replace the files. Your settings are kept.
+**Updating:** the program shows a message at the top when a new version is out. Close it, extract the new ZIP to the same place and replace the files. Your settings are kept. If you extract it somewhere else, the program offers to bring back your settings, log, alerts and own prices the first time it starts there.
 
 The first start downloads the game files: the first results show after about 10 seconds, and everything is ready after about a minute. After that it starts in a second or two.
 
 Set your silver, carry weight, daily focus and premium in the top bar. `5m` and `800k` work too. The server is under **Settings**. Your levels on the Destiny Board go on the page **Crafting specs**, and your islands and hideouts on **Islands and hideouts**. The row of cities above each list switches a city off everywhere. The line under the filters says what the limits are set to, such as the station fee, how old a price may be and how many trips you lose. **Change** opens them. Station fees are shared by the crafting, refining, food and transmuting pages.
 
+**Tips and recommendations:** the link in the bottom left corner of the program opens a form here on GitHub. Tips from others are under [Issues with the label tips](https://github.com/boltyv2/albion-profit-finder/issues?q=is%3Aissue+label%3Atips). You need a free GitHub account to write one.
+
 ## What it finds
 
 | Page | What it looks for |
 |---|---|
-| Today's plan | One plan for your silver, focus and carry weight: what to craft, refine, trade and carry where, with a shopping list |
+| Today's plan | One route for your silver, focus and carry weight: what to buy, make and sell at every stop, and which prices to look at first |
 | Black Market flips | Equipment that is cheaper in a city than on the Black Market, also after enchanting it first |
 | City trades | Price differences between cities, and cheap listings to relist in the same city |
 | Enchanting | Equipment worth more after adding runes, souls or relics |
@@ -39,15 +41,20 @@ Set your silver, carry weight, daily focus and premium in the top bar. `5m` and 
 | Gathering | What a full load of each resource is worth, with the journals it fills |
 | Farming | Crops, herbs and animals, and what to put on every plot of your islands |
 | Labourers | Full journals that cost less than what comes back, and which to give each of your labourers |
-| Islands and hideouts | Every island and hideout you have, with its level, plots, labourers and station fee |
+| Islands and hideouts | Every island and hideout you have, with its level, plots, station fee, and which kinds of labourers live there |
 | Which spec next | How much more your focus earns once a spec is higher, what the fame for it costs, and when that is paid back |
-| Profit log | What you did, what the program said it would earn and what it did |
+| Profit log | What you did, what the program said it would earn and what it did, and how much of that you usually get |
 | Price alerts | A message when an item is cheap or dear enough, or when a page finds something good |
 
-The **Overview** starts with the best deal of the moment and compares it with the best of every other way to earn. Click a line anywhere for a shopping list with the highest price to pay for each thing, where the silver of a sale goes, and every cost and fee in the calculation.
+The **Overview** starts with the best deal of the moment and compares it with the best of every other way to earn. Click a line anywhere for a shopping list with the highest price to pay for each thing, where the silver of a sale goes, and every cost and fee in the calculation. **Never show this item** in there leaves an item out of every list. You can bring it back under **Settings**.
 
 ## How the numbers are made
 
+- **Fresh prices first:** results that rest on a price of more than 3 hours old come under a line of their own, **Look at these in the game first**, and never at the top of the overview. They are not green, because the price may be gone. When the same item can be done in two ways, the one with fresh prices is shown unless the other promises more than twice as much. A cheap ingredient that hardly changes the profit does not make a result old.
+- **Black Market buyers** are only counted when they were seen in the last 3 hours, on every page. You can change that under the filters or in **Settings**.
+- **Per hour** divides the profit by the rough time a deal takes: 10 minutes for a ride, 15 for one to or from a full-loot zone, and 5 for buying, making and selling one kind of thing. Fill in your own times under **Settings**.
+- **Can lose** is how many of the trips through full-loot zones may end with losing everything before a deal stops paying. Your gear and mount are not in it.
+- **Falling prices:** a warning when the last two days with sales were at least 10% cheaper than the days before in the same week.
 - **Fees:** 4% sales tax with premium, 8% without, plus 2.5% for each buy or sell order you place.
 - **Not selling on the marketplace?** Untick **Count market taxes** on a page to leave the sale taxes out. The Black Market always takes them.
 - **Your own prices:** double-click a price anywhere to use yours. One number can rest on several prices, and then all of them are listed. Your prices are violet and are used on every page until you remove them under **Item prices**. They are kept per game server.
@@ -99,7 +106,10 @@ While the program reads along, every page of the market you open in a city is us
 
 Both put several results together without counting anything twice: silver, focus, room on the mount, each listing and each buyer. Every step is checked against the order book again with what is left.
 
-- **Today's plan** counts a trip for each way from one city to another, and stops at the number you want to make. Islands in your list are part of it.
+- **Today's plan** is one route. It tries the orders in which you can visit the cities, counts every ride, also the empty ones, and stops at the number of rides you allow. At every stop it says what to buy, make and sell. Islands in your list are part of it when the route comes by. What your plots and labourers bring in is sold later, in the cities the calculation shows.
+- What rests on fresh prices is **Sure**, and the rest **Needs checking**. Older prices count for half when the plan is made.
+- **Look at these first** lists the few old prices that decide most, city by city: those in the plan, and those of deals that could be in it. If the program reads along, looking an item up on the market ticks it off and makes the plan again. You can also double-click a price there and type in what you see.
+- **What you have going** counts: the silver in unfinished deals of your profit log is not spent again, and what you still have to sell takes its share of the daily sales. Untick **Count what I have going** to leave that out.
 - **The trip planner** tries every order of the cities you want to visit. Goods take room from where they are bought to where they are sold. What your gear and mount are worth is taken off for the trips you lose.
 
 ## Which spec next
@@ -109,7 +119,12 @@ For every spec it works out what your daily focus earns at the higher level, whe
 ## Price alerts and the profit log
 
 - Alerts are looked at each time new prices come in, so the program has to be open. A price may be up to three hours old, and the message says so. The same thing is not told again within six hours unless it was over in between.
-- **I'm doing this** on a result puts it in the log with what the program said. Fill in what you really got when it is sold. Mails about your orders fill that in for you when you open them in the game, if the program reads along. Buying from or selling to someone else's order at once sends no mail.
+- **I'm doing this** on a result puts it in the log with what the program said. Fill in what you really got when it is sold. Mails about your orders fill that in for you when you open them in the game, if the program reads along: a sale under **Got**, and a buy order under **Paid**, in place of what the program said it would cost. What you typed under **Paid** yourself stays. Buying from or selling to someone else's order at once sends no mail.
+- After three finished deals from the same page, the log says how much of the promised profit you got there. The overview and Today's plan then expect as much of the next ones. The fewer deals there are, the less it changes, and you can turn it off in the log or in **Settings**.
+
+## Backup
+
+**Save a backup** under **Settings** puts your settings, profit log, alerts, specs, islands and own prices in one file, and **Restore a backup** brings them back. The program also keeps a copy by itself in `%APPDATA%\Albion Profit Finder`, so a new version in another folder can offer to bring everything back. When that copy is replaced by one of another folder, the one before is kept as `backup-before.json`. Nothing of this leaves your PC.
 
 ## Islands and hideouts
 
@@ -117,7 +132,8 @@ Add as many as you use, guild islands included. Farming and Labourers count all 
 
 - **Plots by level:** an island of your own has 1, 3, 6, 9, 12 and 16 multipurpose plots at levels 1 to 6. A guild island has 4, 7, 10, 13, 16 and 20 building plots. Farms cannot be built on those, so a guild island only counts for crafting and labourers. The small plots are not counted.
 - **The farming plan** starts with what earns most a day and moves on to the next when a city would have to take more than your share of its daily sales. With **Use focus**, focus goes where each point adds most.
-- **The labourer plan** sells what comes back in the best city until that has taken its share, then in the next. It stops at the silver you have to spend.
+- **Kinds of labourers:** pick each kind on the island with its tier and how many you have. The plan then gives them journals of their own kind and never above their own tier. The yield you fill in is for a journal of their own tier; each tier the journal is lower brings 50 points more, up to 150%. Labourers without a kind get whatever pays best, which shows what to hire.
+- **The labourer plan** buys each journal in the cheapest city you have switched on, and goes to the next city when more than your share of the daily sales would be needed. **Journals from** can limit it to the city of the island. In Today's plan, fetching journals counts as a trip. How many are for sale at the lowest price is not checked, so look before you travel. It sells what comes back in the best city until that has taken its share, then in the next. It stops at the silver you have to spend.
 - Without an island in the list, both pages show one plot or one labourer beside each city.
 
 ## Where you can craft
@@ -154,7 +170,9 @@ src/market.js       prices and sales history in flat arrays, cached in data/cach
 src/pricing.js      the rules shared by every search
 src/live.js         prices from the market pages the player opens in the game
 src/alerts.js       what the player wants a message about
-src/log.js          what the player did, and trades from their mails
+src/log.js          what the player did, trades from their mails, what is still going, and how close the program was
+src/backup.js       everything of the player's own in one file, and the copy outside this folder
+src/road.js         what the way from place to place means: the stops, the time, and how many lost trips a deal can take
 src/updates.js      looks for a newer version of the program on GitHub
 src/own.js          the prices the player typed in, laid over the market's
 src/specs.js        which specs lower the focus cost of what, from the Destiny Board in the game files
@@ -173,7 +191,7 @@ src/server.js       web server on 127.0.0.1:8310, only answers its own page
 public/             the page; views.js has the filters and columns of every list, app.css the look
 launcher/           Launcher.cs and SpecReader.cs, built with build.ps1 (C# 5, the compiler that comes with Windows)
 reader/             SpecReader.exe, the helper that passes on what the game server sends
-data/               everything downloaded, and your settings; safe to delete, except that settings are lost
+data/               everything downloaded, and your settings; safe to delete, since the backup can bring the settings back
 ```
 
 - `npm test` runs the formulas against published examples, compares the order-book check with trying every amount, and tests the server.

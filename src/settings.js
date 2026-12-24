@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { API_HOSTS, CITIES, DATA_DIR, mostLabourers, plotsOf, RESTS } from './config.js';
+import { API_HOSTS, CITIES, DATA_DIR, FRESH_HOURS, LABOURERS, mostLabourers, plotsOf, RESTS } from './config.js';
 
 const FILE = path.join(DATA_DIR, 'settings.json');
 
@@ -23,8 +23,19 @@ export const DEFAULTS = {
   autoRefresh: 10,
   // How many of a hundred trips through full-loot zones end with losing everything.
   risk: 0,
+  // Hours a buy order on the Black Market may be old, on every page.
+  bmHours: FRESH_HOURS,
+  // Rough minutes, for the profit per hour: a ride between two cities, one to or from a full-loot zone, and buying, making and selling one thing.
+  timeRide: 10,
+  timeRisky: 15,
+  timeDeal: 5,
+  // Whether what came of earlier deals changes what is expected of the next.
+  learn: true,
+  // Items the player never wants to see again, by id.
+  hidden: [],
   cities: CITIES.slice(1),
-  // { id, name, guild, city, level, farm, labourers, yield, fee, craft }: `farm` is how many plots are used for farming.
+  // { id, name, guild, city, level, farm, labourers, crew, yield, fee, craft }: `farm` is how many plots are used for farming.
+  // `crew` says what kinds of labourers there are: { kind, tier, n, yield }. The rest of `labourers` have no kind yet, and `yield` is theirs.
   islands: [],
   // { id, name, zone, power, fee, craft }: the zone settles the bonuses. `craft` makes "Best place" look at it.
   hideouts: [],
@@ -45,6 +56,7 @@ export const DEFAULTS = {
 const RANGES = {
   budget: [0, 1e12], carry: [1, 100_000], focusPerDay: [0, 1_000_000], stationFee: [0, 10_000],
   silverFactor: [0.01, 10], marketShare: [1, 100], risk: [0, 100], labourYield: [50, 150], autoRefresh: [0, 1440],
+  bmHours: [0.25, 72], timeRide: [1, 240], timeRisky: [1, 240], timeDeal: [1, 240],
 };
 
 /** Keeps only known settings with sane values; anything else falls back to what was there before. */
@@ -52,7 +64,7 @@ export function clean(input, before = DEFAULTS) {
   const out = { ...DEFAULTS, ...before };
   if (!input || typeof input !== 'object') return out;
   if (Object.hasOwn(API_HOSTS, input.server)) out.server = input.server;
-  for (const k of ['premium', 'readGame', 'readMarket', 'readTrades']) if (typeof input[k] === 'boolean') out[k] = input[k];
+  for (const k of ['premium', 'readGame', 'readMarket', 'readTrades', 'learn']) if (typeof input[k] === 'boolean') out[k] = input[k];
   for (const [k, [lo, hi]] of Object.entries(RANGES)) {
     const v = Number(input[k]);
     if (input[k] !== undefined && input[k] !== '' && Number.isFinite(v)) out[k] = Math.min(hi, Math.max(lo, v));
@@ -60,6 +72,7 @@ export function clean(input, before = DEFAULTS) {
   if (Array.isArray(input.islands)) out.islands = cleanList(input.islands, 30, cleanIsland);
   if (Array.isArray(input.hideouts)) out.hideouts = cleanList(input.hideouts, 15, cleanHideout);
   if (Array.isArray(input.alsoCraftAt)) out.alsoCraftAt = RESTS.filter((x) => input.alsoCraftAt.includes(x));
+  if (Array.isArray(input.hidden)) out.hidden = [...new Set(input.hidden.filter((x) => typeof x === 'string' && /^[A-Z0-9_]{2,80}(@\d)?$/.test(x)))].slice(0, 1000);
   if (Array.isArray(input.cities)) {
     const picked = CITIES.slice(1).filter((c) => input.cities.includes(c));
     if (picked.length) out.cities = picked;
@@ -88,10 +101,23 @@ function cleanIsland(x) {
   const out = {
     id: x.id, name: nameOf(x.name), guild, city: islandCities(guild).includes(x.city) ? x.city : islandCities(guild)[0], level: whole(x.level, 1, 6, 1),
   };
+  const crew = cleanCrew(x.crew, mostLabourers(out));
   return {
-    ...out, farm: guild ? 0 : whole(x.farm, 0, plotsOf(out), 0), labourers: whole(x.labourers, 0, mostLabourers(out), 0),
+    ...out, farm: guild ? 0 : whole(x.farm, 0, plotsOf(out), 0),
+    labourers: Math.max(whole(x.labourers, 0, mostLabourers(out), 0), crew.reduce((sum, w) => sum + w.n, 0)), crew,
     yield: whole(x.yield, 50, 150, 150), fee: whole(x.fee, 0, 10_000, 500), craft: x.craft === true,
   };
+}
+
+/** No more of them than the island has room for. */
+function cleanCrew(list, room) {
+  const out = [];
+  for (const x of Array.isArray(list) ? list.slice(0, 40) : []) {
+    const n = x && Object.hasOwn(LABOURERS, x.kind) ? whole(x.n, 0, room, 0) : 0;
+    if (n) out.push({ kind: x.kind, tier: whole(x.tier, 2, 8, 2), n, yield: whole(x.yield, 50, 150, 150) });
+    room -= n;
+  }
+  return out;
 }
 
 /** Whether there is such a zone is up to the game files; a hideout in an unknown one simply does not count. */

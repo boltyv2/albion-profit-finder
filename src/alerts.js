@@ -89,7 +89,7 @@ export class Alerts {
   async checkPages(find, server, now = Date.now()) {
     for (const a of this.list.filter((x) => x.on && x.kind === 'page' && x.server === server).slice(0, PAGES)) {
       const { rows } = await find(a.view, { ...Object.fromEntries(new URLSearchParams(a.query)), sort: 'total', limit: '5' });
-      for (const r of rows.filter((x) => x.checked !== false && !x.unchecked && x.total >= a.amount).slice(0, 2)) {
+      for (const r of rows.filter((x) => x.checked !== false && x.fresh !== false && !x.unchecked && x.total >= a.amount).slice(0, 2)) {
         this.tell(a, r.key, {
           title: `${r.name} ${r.tier}.${r.ench}: ${r.total.toLocaleString('en-US')} silver`, icon: r.id, q: r.q, link: a.view,
           text: `${r.from || ''}${r.to && r.to !== r.from ? `${r.from ? ' to ' : 'Sell in '}${r.to}` : ''}${r.units > 1 ? `, ${r.units.toLocaleString('en-US')} at ${Math.round(r.profit).toLocaleString('en-US')} each` : ''}.`,

@@ -118,7 +118,7 @@ test('crafting: returned materials, station fee and specialty city', () => {
 
 const place = (pick, extra) => placesFor(pricing(market(), extra), pick)[0];
 const HO = (zone, power, more) => ({ hideouts: [{ id: 'a', name: '', zone, power, fee: 500, craft: true, ...more }] });
-const isle = (city, more) => ({ id: city.toLowerCase().replace(' ', ''), name: '', guild: false, city, level: 6, farm: 16, labourers: 0, yield: 150, fee: 500, craft: true, ...more });
+const isle = (city, more) => ({ id: city.toLowerCase().replace(' ', ''), name: '', guild: false, city, level: 6, farm: 16, labourers: 0, crew: [], yield: 150, fee: 500, craft: true, ...more });
 const back = (at, group, cat, focus = 0) => {
   const b = bonusAt(at, group, cat);
   return returnRate(b.base + b.specialty + b.power + focus) * 100;
@@ -314,6 +314,9 @@ test('labourers: 72 logs from a tier 4 journal at 150%, tier 8 capped', () => {
   near(assert, j.loot.reduce((s, [, n]) => s + n, 0) * labour.yieldFor(j, 150), 72, 0.1);
   assert.equal(labour.yieldFor({ tier: 8, crafting: true }, 150), 1.175);
   assert.equal(labour.yieldFor({ tier: 8, crafting: false }, 120), 1.2);
+  // Beds and tables count for the tier of the journal: 112.5% with tier 6 is 150% with tier 5, and that is the most.
+  assert.deepEqual([6, 5, 4].map((tier) => labour.yieldFor({ tier, crafting: true }, 112.5, 6)), [1.125, 1.5, 1.5]);
+  assert.deepEqual([6, 5, 4].map((tier) => labour.yieldFor({ tier, crafting: true }, 60, 6)), [0.6, 1.1, 1.5]);
 });
 
 test('every view runs on an empty market without failing', async () => {

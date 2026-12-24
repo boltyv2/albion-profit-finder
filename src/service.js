@@ -1,8 +1,9 @@
 // Holds the running state: game data, prices, settings, and the clock that keeps them fresh.
-import { Alerts } from './alerts.js';
+import { Alerts, cleanAlert } from './alerts.js';
 import * as gamedata from './gamedata.js';
 import { apiGet, busyFor, LATER, SOON } from './api.js';
-import { CITIES, VERSION } from './config.js';
+import { API_HOSTS, CITIES, FRESH_HOURS, LABOURERS, VERSION } from './config.js';
+import { Backup, readBackup } from './backup.js';
 import { Books } from './depth.js';
 import { GameLink } from './gamelink.js';
 import * as day from './finders/day.js';
@@ -11,11 +12,12 @@ import * as nextspec from './finders/nextspec.js';
 import * as trip from './finders/trip.js';
 import { LivePrices } from './live.js';
 import { Log } from './log.js';
-import { Market } from './market.js';
+import { ALWAYS, Market } from './market.js';
 import { makeable, manual } from './manual.js';
 import { OwnPrices, withOwn } from './own.js';
 import { hideouts, hideoutSummary, islands, islandSummary } from './places.js';
 import { indexGame, Pricing, salesTax } from './pricing.js';
+import { site } from './road.js';
 import * as store from './settings.js';
 import { board } from './specs.js';
 import { findUpdate, short } from './updates.js';
@@ -49,6 +51,10 @@ export class Service {
     this.alerts = new Alerts();
     this.log = new Log();
     this.own = new OwnPrices();
+    this.backup = new Backup(() => ({
+      settings: this.settings, log: { entries: this.log.entries, trades: this.log.trades }, alerts: this.alerts.list,
+      prices: Object.fromEntries(Object.keys(API_HOSTS).map((s) => [s, this.own.list(s)])),
+    }));
     this.step = { what: 'Starting', done: 0, total: 0 };
     this.error = null;
     this.cache = new Map();
@@ -67,6 +73,7 @@ export class Service {
   async start() {
     this.checkUpdate();
     setInterval(() => this.checkUpdate(), UPDATE_CHECK_EVERY).unref();
+    await this.backup.start();
     this.settings = await store.load();
     await this.own.load();
     try {
@@ -137,7 +144,13 @@ export class Service {
   async takeTrade(trade) {
     if (!this.settings.readTrades || !this.game.byId.has(trade.item)) return;
     const c = this.game.constants;
-    if (await this.log.take({ ...trade, server: trade.server || this.settings.server }, { tax: salesTax(c, this.settings), setup: c.setupFee })) this.logged = Date.now();
+    if (await this.log.take({ ...trade, server: trade.server || this.settings.server }, { tax: salesTax(c, this.settings), setup: c.setupFee })) { this.logged = Date.now(); this.logChanged(); }
+  }
+
+  /** What is going and what was learned count in the plans and the order of the overview. */
+  logChanged() {
+    this.cache.clear();
+    this.backup.soon();
   }
 
   /** The game sent something these files have no place for, so there was probably a patch. Looked for once an hour at most. */
@@ -230,6 +243,7 @@ export class Service {
     const before = this.settings;
     this.settings = store.clean(input, before);
     await store.save(this.settings);
+    this.backup.soon();
     this.cache.clear();
     if (this.settings.readGame !== before.readGame && this.game) this.link[this.settings.readGame ? 'start' : 'stop']();
     if (this.settings.server !== before.server && this.game) {
@@ -241,18 +255,25 @@ export class Service {
 
   /** Everything a search needs, with the player's own prices on top of the market's. */
   context(until) {
-    return { until, game: this.game, market: withOwn(this.market, this.own.list(this.settings.server)), settings: this.settings, books: this.books };
+    return { until, game: this.game, market: withOwn(this.market, this.own.list(this.settings.server)), settings: this.settings, books: this.books, learned: this.learned(), going: this.log.going(this.settings.server) };
+  }
+
+  /** How close the program was on each page, when the player wants that to count. */
+  learned() {
+    return this.settings.learn ? this.log.learned(this.settings.server) : {};
   }
 
   async setPrices(prices) {
     const known = (Array.isArray(prices) ? prices : []).filter((x) => this.game.byId.has(x?.id));
     const done = await this.own.set(this.settings.server, known);
+    this.backup.soon();
     this.cache.clear();
     return done;
   }
 
   async clearPrices() {
     await this.own.clear(this.settings.server);
+    this.backup.soon();
     this.cache.clear();
   }
 
@@ -297,7 +318,50 @@ export class Service {
       update: this.update,
       reader: { status: this.link.doing, read: this.read, market: this.seen, logged: this.logged || 0 },
       news: this.alerts.news,
+      learned: game ? this.learned() : {},
+      hidden: game ? this.settings.hidden.map((id) => this.named(id)).filter(Boolean) : [],
+      found: this.backup.found && { at: this.backup.found.at, deals: this.backup.found.log.entries.length, alerts: this.backup.found.alerts.length },
     };
+  }
+
+  named(id) {
+    const it = this.game.items[this.game.byId.get(id)];
+    return it && { id: it.id, name: it.name, tier: it.tier, ench: it.ench };
+  }
+
+  /**
+   * How old some prices are now, and what they say. Each key is a side, an item, a quality and a city, as in "ask|T4_BAG|1|Martlock".
+   * The list of prices to look at asks for this, to tick off what has been seen.
+   */
+  ages(keys) {
+    const { market: m } = this.context();
+    const p = new Pricing(this.game, m, this.settings, { maxAgeHours: 1e6 });
+    return keys.slice(0, 40).map((key) => {
+      const [side, id, q, city] = key.split('|');
+      const [i, c] = [this.game.byId.get(id), CITIES.indexOf(city)];
+      if (i === undefined || c < 0 || ![1, 2, 3, 4, 5].includes(Number(q)) || !['ask', 'list', 'bid', 'place'].includes(side)) return null;
+      const s = m.slot(i, c, Number(q));
+      const [price, at] = {
+        ask: () => [m.ask[s], m.askAt[s]], bid: () => [m.bid[s], m.bidAt[s]],
+        // Orders of the player's own go by what is there and by what it usually sells for.
+        list: () => [p.sellOrder(i, c, Number(q))?.price || m.ask[s], p.mine('list', s) ? ALWAYS : m.askAt[s]], place: () => [p.orderPrice(s) || m.bid[s], p.mine('place', s) ? ALWAYS : m.bidAt[s]],
+      }[side]();
+      return at ? { key, price, age: p.age(at), fresh: p.age(at) <= FRESH_HOURS * 60 } : null;
+    }).filter(Boolean);
+  }
+
+  /** Puts a backup in place of what is here. `input` is a file the player picked, or nothing for the copy that was found. */
+  async restore(input) {
+    const b = input ? readBackup(input) : this.backup.found;
+    if (!b) return false;
+    const known = (id) => this.game.byId.has(id);
+    await this.log.replace(b.log);
+    await this.alerts.set(b.alerts.map((x) => cleanAlert(x, known)).filter(Boolean), known);
+    await this.own.replace(b.prices);
+    await this.setSettings(store.migrate(b.settings)); // Last, because this is what makes the folder one that is in use.
+    await this.backup.decided();
+    this.cache.clear();
+    return true;
   }
 
   async cached(key, make) {
@@ -345,7 +409,7 @@ export class Service {
       return {
         ...rest,
         trips: trips.map((t) => ({
-          route: t.route.map(city), total: Math.round(t.total), spent: Math.round(t.spent), toll: Math.round(t.toll), loads: t.loads.map((x) => Math.round(x)),
+          unsure: Math.round(t.unsure), minutes: t.minutes, route: t.route.map(city), total: Math.round(t.total), spent: Math.round(t.spent), toll: Math.round(t.toll), loads: t.loads.map((x) => Math.round(x)),
           goods: t.goods.map((g) => ({ ...shape(this.game, p, g), view: g.to === 0 ? 'flips' : 'trade', stop: city(g.stop) })),
         })),
       };
@@ -354,12 +418,25 @@ export class Service {
 
   day(query) {
     return this.plan('day', async (context, q, ready) => {
-      const { p, steps, trips, ...rest } = await day.find(context, day.readDay(q), ready);
-      const place = (c) => (typeof c === 'number' ? CITIES[c] : c);
+      const { p, steps, route, looks, ...rest } = await day.find(context, day.readDay(q), ready);
+      const deal = (r) => ({ ...shape(this.game, p, r), view: r.view, query: r.query, fixed: r.fixed });
+      // A hideout or a Rest wears the pennant of its kind.
+      const stops = route.map((c) => (typeof c === 'number' ? { name: CITIES[c] } : { name: c, flag: steps.find((r) => r.where === c)?.flag }));
       return {
-        ...rest, total: Math.round(rest.total), silver: Math.round(rest.silver), focus: Math.round(rest.focus),
-        steps: steps.map((r) => ({ ...shape(this.game, p, r), view: r.view, query: r.query, fixed: r.fixed })),
-        trips: trips.map((t) => ({ from: place(t.from), to: place(t.to), kg: Math.round(t.kg) })),
+        ...rest, ...Object.fromEntries(['total', 'sure', 'expected', 'silver', 'focus'].map((k) => [k, Math.round(rest[k])])), kg: rest.kg.map(Math.round),
+        going: rest.going && { count: rest.going.count, silver: rest.going.silver, sales: rest.going.sales.length },
+        stops, steps: steps.map((r) => {
+          // Where on the route each part of it is done. Runes from Caerleon are bought on the way, so that is where the enchanting happens.
+          const at = (c) => r.stops[r.path.indexOf(site(c))];
+          const home = r.stops[r.path.indexOf(r.from >= 0 ? site(r.from) : r.where)];
+          const buys = (r.buys || []).map((b) => at(b.city) ?? home);
+          return { ...deal(r), on: { buys, make: Math.max(home, ...buys), sell: r.stops.at(-1) } };
+        }),
+        looks: looks.map(({ ref, row, used }) => {
+          const it = this.game.items[ref.i];
+          const city = CITIES[ref.city];
+          return { key: `${ref.side}|${it.id}|${ref.q}|${city}`, ...this.named(it.id), side: ref.side, q: ref.q, graded: it.q > 1, city, price: Math.round(ref.price), age: p.age(ref.at), own: ref.own, used, for: deal(row) };
+        }),
       };
     }, query);
   }
@@ -390,6 +467,13 @@ export class Service {
   async setAlerts(list) {
     const ok = await this.alerts.set(list, (id) => this.game.byId.has(id));
     this.alerts.checkPrices(this.game, this.market, this.settings);
+    if (ok) this.backup.soon();
+    return ok;
+  }
+
+  async setLog(input) {
+    const ok = await this.log.set({ server: this.settings.server, ...input });
+    if (ok) this.logChanged();
     return ok;
   }
 
@@ -448,7 +532,7 @@ export class Service {
         const s = m.slot(i, c, q);
         cells.push({
           city, q, ask: m.ask[s], askAge: m.ask[s] ? p.age(m.askAt[s]) : null, bid: m.bid[s], bidAge: m.bid[s] ? p.age(m.bidAt[s]) : null,
-          game: ['ask', 'bid'].filter((k) => m.fromGame.has(`${k}${s}`)), avg: Math.round(m.avg[s]), vol: Math.round(m.vol[s] * 10) / 10, own: ['ask', 'bid', 'avg'].filter((k) => p.mine(k, s) !== undefined),
+          game: ['ask', 'bid'].filter((k) => m.fromGame.has(`${k}${s}`)), avg: Math.round(m.avg[s]), trend: Math.round(m.trend[s] * 100) / 100, vol: Math.round(m.vol[s] * 10) / 10, own: ['ask', 'bid', 'avg'].filter((k) => p.mine(k, s) !== undefined),
         });
       }
     });
@@ -475,7 +559,8 @@ export class Service {
     return this.cached('traded', async () => {
       const p = new Pricing(this.game, this.market, this.settings);
       const { market: m } = this;
-      const rows = this.game.items.map((it, i) => {
+      const rows = this.game.items.filter((it, i) => !p.hides(i)).map((it) => {
+        const i = this.game.byId.get(it.id);
         let sold = 0;
         let silver = 0;
         for (const c of [0, ...p.cities]) {
@@ -498,7 +583,7 @@ export class Service {
       zones: Object.entries(game.hideouts).map(([name, z]) => [name, z.what]).sort((a, b) => a[0].localeCompare(b[0])),
       gives: Object.fromEntries(hideouts(game, this.settings).filter((x) => x.here).map((x) => [x.id, hideoutSummary(game, x)])),
       cities: Object.fromEntries(Object.keys(game.cities).map((c) => [c, islandSummary(game, c)])),
-      guildCities: store.islandCities(true),
+      guildCities: store.islandCities(true), labourers: LABOURERS,
     };
   }
 

@@ -1,6 +1,8 @@
 // One journey with a full mount: which cities to visit, what to buy in each and where on the way to sell it.
 import { BLACK_MARKET, CAERLEON, CITIES } from '../config.js';
 import { Pricing } from '../pricing.js';
+import { roadTime } from '../road.js';
+import { judge } from './index.js';
 import { fit, Taken } from './shared.js';
 import { offer } from './trade.js';
 
@@ -33,6 +35,7 @@ function routes(cities, { start, stops }) {
 function goods(p, cities, sell) {
   const pairs = new Map(cities.flatMap((a) => cities.filter((b) => b !== a).map((b) => [`${a} ${b}`, []])));
   p.game.items.forEach((it, i) => {
+    if (p.hides(i)) return;
     for (let q = 1; q <= it.q; q++) {
       const buys = cities.map((c) => [c, p.buy(i, c, 'now', q)]).filter(([, b]) => b && b.how !== 'npc');
       if (!buys.length) continue;
@@ -46,13 +49,13 @@ function goods(p, cities, sell) {
           const profit = w.net - b.cost;
           if (a === c || profit <= 0) continue;
           const units = p.units({ cost: b.cost, weight: it.w, vol: w.vol, moved: true });
-          if (units) pairs.get(`${a} ${c}`).push({ i, q, from: a, to: w.city, stop: c, how: w.how, cost: b.cost, net: w.net, profit, units, w: it.w, id: it.id });
+          if (units) pairs.get(`${a} ${c}`).push({ i, q, from: a, to: w.city, stop: c, how: w.how, cost: b.cost, net: w.net, profit, units, w: it.w, id: it.id, at: Math.min(b.at, w.at) });
         }
       }
     }
   });
   for (const [k, list] of pairs) {
-    const by = (of) => [...list].sort((x, y) => of(y) - of(x)).slice(0, KEEP);
+    const by = (of) => [...list].sort((x, y) => p.weigh(of(y), y.at) - p.weigh(of(x), x.at)).slice(0, KEEP);
     pairs.set(k, [...new Set([...by((x) => x.profit * x.units), ...by((x) => x.profit / x.w)])]);
   }
   return pairs;
@@ -75,7 +78,7 @@ function pack(p, route, pairs, weigh, load) {
       const safe = arrives(p, route, a, b);
       for (const x of pairs.get(`${route[a]} ${route[b]}`) || []) {
         const profit = x.net * safe - x.cost;
-        if (profit > 0) list.push({ x, a, b, safe, score: profit / (weigh * x.w * (b - a) / (p.s.carry * legs) + (1 - weigh) * x.cost / Math.max(1, p.s.budget) + 1e-9) });
+        if (profit > 0) list.push({ x, a, b, safe, score: p.weigh(profit, x.at) / (weigh * x.w * (b - a) / (p.s.carry * legs) + (1 - weigh) * x.cost / Math.max(1, p.s.budget) + 1e-9) });
       }
     }
   }
@@ -93,7 +96,7 @@ function pack(p, route, pairs, weigh, load) {
     out.push({ ...got, a, b });
     if (out.length >= MOST) break;
   }
-  return { route, goods: out, total: out.reduce((s, x) => s + x.total, 0), spent: p.s.budget - silver, loads: left.map((x) => p.s.carry - x) };
+  return { route, goods: out, total: out.reduce((s, x) => s + x.total, 0), worth: out.reduce((s, x) => s + p.weigh(x.total, x.at), 0), spent: p.s.budget - silver, loads: left.map((x) => p.s.carry - x) };
 }
 
 /**
@@ -109,10 +112,10 @@ export async function find({ game, market, settings, books, now }, q, ready = as
   const toll = (route) => (1 - arrives(p, route, 0, route.length - 1)) * q.gear;
   const guess = (x, safe, { silver, most }) => {
     const units = Math.min(x.units, most, Math.floor(silver / x.cost));
-    return units >= 1 ? { units, total: (x.net * safe - x.cost) * units, spent: x.cost * units, x } : null;
+    return units >= 1 ? { units, total: (x.net * safe - x.cost) * units, spent: x.cost * units, at: x.at, x } : null;
   };
-  const best = (route, load, weighs = [0.5]) => weighs.map((w) => pack(p, route, pairs, w, load)).sort((a, b) => b.total - a.total)[0];
-  const top = all.map((r) => best(r, guess, [0.2, 0.8])).filter((t) => t.total - toll(t.route) > 0).sort((a, b) => b.total - toll(b.route) - a.total + toll(a.route)).slice(0, ROUTES);
+  const best = (route, load, weighs = [0.5]) => weighs.map((w) => pack(p, route, pairs, w, load)).sort((a, b) => b.worth - a.worth)[0];
+  const top = all.map((r) => best(r, guess, [0.2, 0.8])).filter((t) => t.total - toll(t.route) > 0).sort((a, b) => b.worth - toll(b.route) - a.worth + toll(a.route)).slice(0, ROUTES);
 
   const rows = new Map();
   const rowOf = (x, safe) => {
@@ -138,12 +141,16 @@ export async function find({ game, market, settings, books, now }, q, ready = as
         return got;
       });
     });
-    const t = candidates.sort((a, b) => b.total - a.total)[0];
-    return { ...t, toll: toll(route), total: t.total - toll(route) };
-  }).filter((t) => t.total > 0 && t.goods.length).sort((a, b) => b.total - a.total);
+    const t = candidates.sort((a, b) => b.worth - a.worth)[0];
+    return { ...t, toll: toll(route), total: t.total - toll(route), worth: t.worth - toll(route) };
+  }).filter((t) => t.total > 0 && t.goods.length).sort((a, b) => b.worth - a.worth);
   // A longer way round that sells the same goods is not another idea.
   const seen = new Set();
   const shown = trips.filter((t) => { const k = t.goods.map((g) => `${g.i} ${g.q} ${g.from} ${g.to}`).sort().join(); return !seen.has(k) && seen.add(k); }).slice(0, SHOWN);
-  for (const t of shown) for (const g of t.goods) { g.roi = g.spent > 0 ? g.total / g.spent : 0; g.age = p.age(g.at); }
+  for (const t of shown) {
+    for (const g of t.goods) { judge(p, g); g.roi = g.spent > 0 ? g.total / g.spent : 0; }
+    t.unsure = t.goods.filter((g) => !g.fresh || g.unchecked).reduce((s, g) => s + g.total, 0);
+    t.minutes = roadTime(p.s, t.route) + t.goods.length * p.s.timeDeal;
+  }
   return { p, trips: shown, pending: inTime ? 0 : shown.reduce((n, t) => n + t.goods.filter((g) => g.unchecked).length, 0), looked: all.length };
 }

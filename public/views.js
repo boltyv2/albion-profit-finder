@@ -22,27 +22,33 @@ const SPOT = (label) => ({ key: 'city', type: 'place', label, any: 'Best place',
 const GROUND = (what, label) => ({ key: 'city', type: 'ground', what, label });
 const WHERE = { key: 'sellWhere', type: 'select', label: 'Sell in', value: 'any', options: [['any', 'Anywhere'], ['city', 'The same city'], ['nobm', 'City markets'], ['bm', 'Black Market']], say: (v) => ({ any: 'sell anywhere', city: 'sell in the same city', nobm: 'sell on city markets', bm: 'sell on the Black Market' }[v]) };
 const SUPPLY = { key: 'buyWhere', type: 'select', label: 'Materials from', value: 'city', options: [['city', 'One city'], ['any', 'Wherever cheapest']], say: (v) => (v === 'any' ? 'materials wherever cheapest' : 'materials from one city') };
+const JOURNALS_FROM = { key: 'buyWhere', type: 'select', label: 'Journals from', value: 'any', options: [['any', 'Any city'], ['city', 'The island\'s city']] };
 const FOCUS = { key: 'focus', type: 'check', label: 'Use focus' };
 const QUALITY = { key: 'quality', type: 'check', label: 'Count better quality', value: true };
 const JOURNALS = { key: 'journals', type: 'check', label: 'Fill journals', value: true };
 // A setting that sits on the pages it matters for, as the station fees do.
 const RISK = { key: 'risk', type: 'setting', label: 'Trips you lose, %', help: 'Out of 100 trips through full-loot zones, how many end with you losing everything you carry. It counts for Caerleon, the Black Market, hideouts and the Rests.', say: (v) => (Number(v) > 0 ? `${v}% of trips lost` : 'no trips lost') };
+const BUYERS = { key: 'bmHours', type: 'setting', usual: 3, label: 'Black Market buyers seen within, hours', help: 'Buy orders on the Black Market are gone within hours, so older ones are left out on every page.', say: (v) => `Black Market buyers up to ${v} hour${Number(v) === 1 ? '' : 's'} old` };
 const SHOP = (options) => ({ key: 'shop', type: 'select', label: 'Type', value: '', options: [['', 'All'], ...options] });
 const GEAR = [['weapons', 'Weapons'], ['offhands', 'Off-hands'], ['head', 'Head'], ['armors', 'Chest'], ['shoes', 'Shoes'], ['capes', 'Capes'], ['bags', 'Bags'], ['gathering', 'Gathering gear and tools']];
 
-export const DOWNLOAD = 'https://github.com/boltyv2/albion-profit-finder/releases/latest';
+export const REPO = 'https://github.com/boltyv2/albion-profit-finder';
+export const DOWNLOAD = `${REPO}/releases/latest`;
+/** A new issue on the form for tips, which gives it the label "tips". Only the version number is filled in. */
+export const tipLink = (version) => `${REPO}/issues/new?${new URLSearchParams({ template: 'tips.yml', labels: 'tips', version })}`;
 
 export const RESTS = ["Arthur's Rest", "Merlyn's Rest", "Morgana's Rest"];
 
 const RAW = new Set(['ore', 'wood', 'fiber', 'hide', 'rock']);
 const EDIBLE = /^(food|potion|meat_)/;
-const STANDARD = ['item', 'route', 'total', 'roi', 'units', 'profit', 'cost', 'net', 'vol', 'age'];
+const STANDARD = ['item', 'route', 'total', 'perHour', 'roi', 'units', 'profit', 'cost', 'net', 'vol', 'age'];
+const RISKY = STANDARD.toSpliced(4, 0, 'lose');
 
 export const VIEWS = {
   flips: {
-    name: 'Black Market flips', group: 'Trade', icon: 'T8_CAPEITEM_FW_CAERLEON', columns: STANDARD,
+    name: 'Black Market flips', group: 'Trade', icon: 'T8_CAPEITEM_FW_CAERLEON', columns: RISKY,
     intro: 'Buy equipment in a city and sell it on the Black Market in Caerleon. Trips from any other city cross full-loot zones; buying in Caerleon itself does not.',
-    filters: [SELL_TWO('now'), TAX, CITY('from', 'Buy in'), RISK, SHOP(GEAR), TIERS, ENCH, { key: 'enchant', type: 'check', label: 'Include enchanting first', value: true }, ROI, AGE(3), TEXT],
+    filters: [SELL_TWO('now'), TAX, CITY('from', 'Buy in'), RISK, BUYERS, SHOP(GEAR), TIERS, ENCH, { key: 'enchant', type: 'check', label: 'Include enchanting first', value: true }, ROI, AGE(3), TEXT],
     labels: { units: 'How many' },
   },
   trade: {
@@ -53,15 +59,15 @@ export const VIEWS = {
     labels: { units: 'How many' },
   },
   enchant: {
-    name: 'Enchanting', group: 'Trade', icon: 'T8_RELIC', columns: STANDARD,
+    name: 'Enchanting', group: 'Trade', icon: 'T8_RELIC', columns: RISKY,
     intro: 'Buy equipment, raise it with runes, souls or relics, and sell it at the higher level. The quality stays the same.',
-    filters: [SELL(), TAX, WHERE, CITY('from', 'Buy in'), RISK, SHOP(GEAR), TIERS, ENCH, ROI, VOL('1'), AGE(3), TEXT],
+    filters: [SELL(), TAX, WHERE, CITY('from', 'Buy in'), RISK, BUYERS, SHOP(GEAR), TIERS, ENCH, ROI, VOL('1'), AGE(3), TEXT],
     labels: { units: 'How many' },
   },
   craft: {
-    name: 'Crafting', group: 'Make', icon: 'T6_2H_TOOL_HAMMER', columns: STANDARD, perFocus: true, bonus: (c) => !RAW.has(c) && !EDIBLE.test(c),
+    name: 'Crafting', group: 'Make', icon: 'T6_2H_TOOL_HAMMER', columns: RISKY, perFocus: true, bonus: (c) => !RAW.has(c) && !EDIBLE.test(c),
     intro: 'Weapons, armour, mounts and other crafts in the place that pays best. What better quality and filled journals bring on average is counted, with the quality your specs give.',
-    filters: [FOCUS, QUALITY, JOURNALS, BUY, SELL(), TAX, SPOT('Craft in'), SUPPLY, WHERE, RISK, SHOP([...GEAR, ['mounts', 'Mounts'], ['other', 'Fish, extracts and tokens']]), TIERS, ENCH, ROI, VOL('1'), AGE(24), TEXT],
+    filters: [FOCUS, QUALITY, JOURNALS, BUY, SELL(), TAX, SPOT('Craft in'), SUPPLY, WHERE, RISK, BUYERS, SHOP([...GEAR, ['mounts', 'Mounts'], ['other', 'Fish, extracts and tokens']]), TIERS, ENCH, ROI, VOL('1'), AGE(24), TEXT],
     labels: { units: 'Crafts' },
   },
   refine: {
@@ -106,7 +112,7 @@ export const VIEWS = {
   labour: {
     name: 'Labourers', group: 'Island', icon: 'T8_JOURNAL_MAGE_FULL', columns: ['item', 'route', 'total', 'units', 'profit', 'roi', 'cost', 'net', 'vol', 'age'],
     intro: 'Buy a full journal, hand it to a labourer and sell what they bring back. One job takes 22 hours.', what: 'labourers',
-    filters: [BUY, SELL(), TAX, GROUND('labourers', 'Island'), { ...TIERS, options: [2, 3, 4, 5, 6, 7, 8] }, AGE(24), TEXT],
+    filters: [BUY, SELL(), TAX, GROUND('labourers', 'Island'), JOURNALS_FROM, { ...TIERS, options: [2, 3, 4, 5, 6, 7, 8] }, AGE(24), TEXT],
     labels: { profit: 'Profit per job', net: 'Brings back', total: 'Profit a day', units: 'Labourers' }, sort: 'total',
   },
 };
@@ -116,11 +122,11 @@ export const PAGES = {
   overview: { name: 'Overview', group: 'Program', icon: 'QUESTITEM_TOKEN_ROYAL_T8' },
   day: {
     name: 'Today\'s plan', group: 'Program', icon: 'T8_OFF_BOOK',
-    filters: [{ key: 'trips', type: 'number', label: 'Trips you want to make', value: '3' }, SELL(), TAX, { key: 'focus', type: 'check', label: 'Use my focus', value: true }, { key: 'avoid', type: 'check', label: 'Stay out of full-loot zones' }, RISK],
+    filters: [CITY('start', 'Start in'), { key: 'trips', type: 'number', label: 'Rides, at most', value: '3' }, SELL(), TAX, { key: 'focus', type: 'check', label: 'Use my focus', value: true }, { key: 'going', type: 'check', label: 'Count what I have going', value: true }, { key: 'avoid', type: 'check', label: 'Stay out of full-loot zones' }, RISK, BUYERS],
   },
   trip: {
     name: 'Trip planner', group: 'Trade', icon: 'T8_MOUNT_MAMMOTH_TRANSPORT',
-    filters: [CITY('start', 'Start in', 'Any city'), { key: 'stops', type: 'seg', label: 'Cities to visit after that', value: '2', options: [['1', '1'], ['2', '2'], ['3', '3']] }, SELL(), TAX, { key: 'avoid', type: 'check', label: 'Stay out of full-loot zones' }, RISK,
+    filters: [CITY('start', 'Start in', 'Any city'), { key: 'stops', type: 'seg', label: 'Cities to visit after that', value: '2', options: [['1', '1'], ['2', '2'], ['3', '3']] }, SELL(), TAX, { key: 'avoid', type: 'check', label: 'Stay out of full-loot zones' }, RISK, BUYERS,
       { key: 'gear', type: 'amount', label: 'Your gear and mount are worth', value: '', say: (v) => (Number(v) > 0 ? `gear and mount worth ${Number(v).toLocaleString('en-US')}` : 'gear and mount not counted') }, AGE(12)],
   },
   next: {
@@ -151,6 +157,8 @@ export const COLUMNS = {
   each: { label: 'Each, on average', hide: 'hide-5' },
   perKg: { label: 'Per kg', sort: true, hide: 'hide-1' },
   total: { label: 'Total profit', sort: true },
+  perHour: { label: 'Per hour', sort: true, hide: 'hide-3' },
+  lose: { label: 'Can lose', sort: true, hide: 'hide-1' },
   perFocus: { label: 'Per focus point', sort: true, hide: 'hide-4' },
   vol: { label: 'Sold a day', sort: true, hide: 'hide-1' },
   age: { label: 'Oldest price', sort: true, hide: 'hide-3' },

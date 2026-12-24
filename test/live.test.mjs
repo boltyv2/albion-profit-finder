@@ -166,6 +166,8 @@ test('the program: only the server the prices are for, only a known market, and 
   s.takeOrders({ orders: page, city: 'Martlock', server: 'europe' });
   s.takeOrders({ orders: page, city: 'Martlock', server: 'europe' });
   assert.deepEqual([s.seen.city, s.seen.count], ['Martlock', 2]);
+  // That is what ticks it off in the list of what to look at first.
+  assert.deepEqual(s.ages(['ask|T4_BAG|1|Martlock', 'ask|T4_BAG|1|Lymhurst']), [{ key: 'ask|T4_BAG|1|Martlock', price: 4100, age: 0, fresh: true }]);
   clearTimeout(s.settle);
 });
 
@@ -231,4 +233,74 @@ test('the usual price: one absurd sale does not count, and a price that really m
   m.takeHistory([{ item_id: 'T4_BAG', location: 'Martlock', quality: 1, data: days([[4000, 70], [900_000, 1], [4200, 69]]) }]);
   near(assert, m.avg[slot(m, 'T4_BAG', 'Martlock')], 4099, 1);
   assert.equal(m.vol[slot(m, 'T4_BAG', 'Martlock')], 20);
+});
+
+test('the log: a mail about a buy order takes the place of what the program said it would cost', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'apf-'));
+  const log = new Log(path.join(dir, 'log.json'));
+  const rates = { tax: 0.04, setup: 0.025 };
+  const buys = [{ item: 'T4_LEATHER', city: 'Lymhurst', amount: 100, each: 300 }, { item: 'T4_METALBAR', city: 'Lymhurst', amount: 50, each: 200 }];
+  const entry = { id: 'a1', at: 1000, server: 'europe', view: 'craft', item: 'T4_BAG', name: 'Bag', from: 'Lymhurst', to: 'Martlock', units: 10, made: 10, said: { spent: 41_000, earned: 60_000 }, spent: 41_000, buys };
+  await log.set(entry);
+  const mail = { id: 1, kind: 'bought', item: 'T4_LEATHER', amount: 60, of: 60, silver: 15_000, city: 'Lymhurst', at: 90_000, who: 'Rowan', server: 'europe' };
+  await log.take(mail, rates);
+  const [e] = log.entries;
+  const real = 15_000 * 1.025;
+  assert.equal(e.spent, 41_000 + Math.round(real - 60 * 300));
+  await log.take({ ...mail, id: 2, city: 'Thetford' }, rates); // Bought somewhere else, so for something else.
+  assert.deepEqual(log.trades.map((t) => t.entry), ['a1', null]);
+  // Of the next eighty only forty were for this.
+  await log.take({ ...mail, id: 3, amount: 80, silver: 20_000 }, rates);
+  assert.equal(e.spent, 41_000 + Math.round(real - 60 * 300) + Math.round(20_500 / 2 - 40 * 300));
+  assert.equal(e.buys[0].got, 100);
+  // What the player typed in stays.
+  await log.set({ id: 'a1', spent: 50_000 });
+  await log.take({ ...mail, id: 4, item: 'T4_METALBAR', amount: 50, silver: 1 }, rates);
+  assert.deepEqual([log.entries[0].spent, log.entries[0].typed], [50_000, true]);
+  // Emptying the box goes back to what the program said.
+  await log.set({ id: 'a1', spent: null });
+  assert.deepEqual([log.entries[0].spent, log.entries[0].typed], [41_000, false]);
+  // A trade from version 2.0 did not note what it bought, but there it is plain.
+  await log.set({ id: 'b1', at: 1000, server: 'europe', view: 'trade', item: 'T4_CAPE', name: 'Cape', from: 'Lymhurst', to: 'Martlock', units: 10, said: { spent: 10_000, earned: 20_000 }, spent: 10_000 });
+  await log.take({ ...mail, id: 5, item: 'T4_CAPE', amount: 10, silver: 8000 }, rates);
+  assert.equal(log.entries.find((x) => x.id === 'b1').spent, 8200);
+  await fs.rm(dir, { recursive: true });
+});
+
+test('the log: what is still going, and how much of the promised profit came in', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'apf-'));
+  const log = new Log(path.join(dir, 'log.json'));
+  const deal = (id, more) => log.set({ id, at: 1000, server: 'europe', view: 'trade', item: 'T4_BAG', name: 'Bag', from: 'Lymhurst', to: 'Martlock', how: 'order', units: 10, said: { spent: 1000, earned: 2000 }, spent: 1000, ...more });
+  await deal('a1');
+  await log.take({ id: 1, kind: 'sold', item: 'T4_BAG', amount: 4, of: 4, silver: 400, city: 'Martlock', at: 90_000, who: 'Rowan', server: 'europe' }, { tax: 0, setup: 0 });
+  assert.deepEqual(log.going('europe'), { count: 1, silver: 600, sales: [{ item: 'T4_BAG', q: 1, city: 'Martlock', how: 'order', amount: 6 }] });
+  assert.deepEqual(log.going('asia'), { count: 0, silver: 0, sales: [] });
+  await log.set({ id: 'a1', gone: true });
+  await deal('d1', { earned: 1500, done: true });
+  await deal('d2', { earned: 1500, done: true });
+  assert.deepEqual(log.learned('europe'), {}, 'two say nothing yet');
+  await deal('d3', { earned: 1500, done: true });
+  assert.deepEqual(log.learned('europe').trade, { count: 3, said: 3000, real: 1500, ratio: 0.5, factor: 0.75 });
+  await deal('d4', { earned: 900_000, done: true }); // A lucky one counts for twice what was said, and no more.
+  assert.equal(log.learned('europe').trade.real, 1500 + 2000);
+  await log.set({ id: 'e1', at: 1, server: 'europe', name: 'Chests', spent: 0, earned: 5, done: true });
+  assert.deepEqual(Object.keys(log.learned('europe')), ['trade']);
+  await fs.rm(dir, { recursive: true });
+});
+
+test('a file with prices from before version 2.1 is still good, and only the sales are fetched again', async () => {
+  const m = market();
+  m.set('T4_BAG', 'Martlock', { ask: 4000, avg: 3900, vol: 5 });
+  Object.assign(m, { pricesAt: 5, historyAt: 6 });
+  const head = Buffer.from(JSON.stringify({ key: m.key, history: 3, pricesAt: 5, historyAt: 6, gold: null, festivities: [], fromGame: [] }));
+  const size = Buffer.alloc(4);
+  size.writeUInt32LE(head.length);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'apf-'));
+  const file = path.join(dir, 'europe.bin');
+  await fs.writeFile(file, Buffer.concat([size, head, ...['ask', 'askAt', 'bid', 'bidAt', 'avg', 'vol'].map((k) => Buffer.from(m[k].buffer))]));
+  const back = market();
+  back.file = () => file;
+  assert.equal(await back.restore(), true);
+  assert.deepEqual([back.ask[slot(back, 'T4_BAG', 'Martlock')], back.pricesAt, back.historyAt], [4000, 5, 0]);
+  await fs.rm(dir, { recursive: true });
 });

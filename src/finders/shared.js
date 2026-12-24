@@ -1,13 +1,21 @@
 // For plans that do several things at once: what one of them buys or sells is not there any more for the next.
+import { cityIndex } from '../config.js';
 import { booksFor, check } from '../depth.js';
 
 const key = (side, id, city, q) => `${side} ${id} ${city} ${q}`;
 
 export class Taken {
-  constructor(books) {
+  /** `sales` are what the player still has to sell from before: { item, q, city, how, amount }. */
+  constructor(books, sales = []) {
     this.books = books;
     this.gone = new Map(); // How many of the best orders on one side of a book are used up.
     this.sold = new Map(); // How many of an item were listed for sale in a city.
+    for (const x of sales) this.sell(x.item, cityIndex(x.city), x.q, x.how, x.amount);
+  }
+
+  sell(id, city, q, how, n) {
+    const [map, k] = how === 'now' ? [this.gone, key('buy', id, city, q)] : [this.sold, `${id} ${city}`];
+    map.set(k, (map.get(k) || 0) + n);
   }
 
   has(ids) { return this.books.has(ids); }
@@ -35,13 +43,12 @@ export class Taken {
   }
 
   take(row) {
-    const add = (map, k, n) => map.set(k, (map.get(k) || 0) + n);
-    for (const b of row.buys || []) add(this.gone, key('sell', b.id, b.city, b.q), b.amount);
+    for (const b of row.buys || []) {
+      const k = key('sell', b.id, b.city, b.q);
+      this.gone.set(k, (this.gone.get(k) || 0) + b.amount);
+    }
     const sale = row.plan?.sale;
-    if (!sale?.id) return;
-    const n = row.units * sale.n;
-    if (sale.how === 'now') add(this.gone, key('buy', sale.id, sale.city, sale.q), n);
-    else add(this.sold, `${sale.id} ${sale.city}`, n);
+    if (sale?.id) this.sell(sale.id, sale.city, sale.q, sale.how, row.units * sale.n);
   }
 }
 

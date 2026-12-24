@@ -1,6 +1,6 @@
 // The price rules every finder shares: what something costs to buy, what is left after
 // selling it, and how much of it one player can move.
-import { BLACK_MARKET, CAERLEON, CITIES, cityIndex } from './config.js';
+import { BLACK_MARKET, CAERLEON, CITIES, cityIndex, FRESH_HOURS, OLD_COUNTS } from './config.js';
 import { ALWAYS, minutes } from './market.js';
 import { characterOf } from './settings.js';
 import { focusEach, pointsFrom, qualityShares } from '../public/calc.js';
@@ -34,6 +34,8 @@ export class Pricing {
     this.nowMs = now;
     this.now = minutes(now);
     this.maxAge = maxAgeHours * 60;
+    // The Black Market's buy orders are gone within hours, so one limit counts for them on every page.
+    this.buyersAge = Math.min(this.maxAge, (settings.bmHours ?? FRESH_HOURS) * 60);
     const c = game.constants;
     // Someone who does not sell on the marketplace pays no taxes on the sale. A buy order always has its setup fee.
     this.taxed = taxed;
@@ -42,11 +44,23 @@ export class Pricing {
     this.buySetup = c.setupFee;
     this.cities = settings.cities.map(cityIndex);
     this.risk = Math.min(1, Math.max(0, (settings.risk || 0) / 100));
+    this.hidden = new Set(settings.hidden);
     this.memo = new Map();
+    this.bought = new Map(); // The same for what things cost, which is asked for most.
   }
 
-  fresh(at) {
-    return at > 0 && this.now - at <= this.maxAge;
+  fresh(at, most = this.maxAge) {
+    return at > 0 && this.now - at <= most;
+  }
+
+  /** What a profit counts for next to others: less when it rests on a price from `at` that may be gone by now. */
+  weigh(profit, at) {
+    return profit > 0 && this.now - at > FRESH_HOURS * 60 ? profit * OLD_COUNTS : profit;
+  }
+
+  /** Whether the player never wants to see this item again. */
+  hides(i) {
+    return this.hidden.size > 0 && this.hidden.has(this.game.items[i].id);
   }
 
   /** The player's own price, when there is one. */
@@ -61,7 +75,9 @@ export class Pricing {
     // The price of an own order follows from the market prices around it, unless it was typed in itself.
     const from = { list: ['ask', 'avg'], place: ['bid', 'avg'] }[side];
     const own = has(side) ? [side] : (from || []).filter(has);
-    return { i, side, city: side === 'npc' ? null : city, q, price, own };
+    // When it was seen. A price that nobody has listed right now goes by the sales of the week.
+    const at = side === 'npc' || side === 'avg' ? 0 : this.m[{ ask: 'askAt', list: 'askAt', bid: 'bidAt', place: 'bidAt' }[side]][s];
+    return { i, side, city: side === 'npc' ? null : city, q, price, own, at: has(side) ? ALWAYS : at };
   }
 
   /** A typical sale price over the last week, or 0 when too few were sold to trust it. */
@@ -72,10 +88,11 @@ export class Pricing {
 
   /** Cost of one item in one city, or null. "now" takes the cheapest listing, "order" waits on a buy order. */
   buy(i, city, how = 'now', q = 1) {
-    const key = `b${i},${city},${how},${q}`;
-    if (this.memo.has(key)) return this.memo.get(key);
     const { m } = this;
     const s = m.slot(i, city, q);
+    const key = how === 'order' ? -1 - s : s;
+    const known = this.bought.get(key);
+    if (known !== undefined) return known;
     let out = null;
     if (this.fresh(m.askAt[s])) out = { city, q, side: 'ask', how: 'now', price: m.ask[s], cost: m.ask[s], at: m.askAt[s], vol: m.vol[s] };
     if (how === 'order') {
@@ -88,7 +105,7 @@ export class Pricing {
     }
     const price = city === BLACK_MARKET ? 0 : this.merchant(i);
     if (price && (!out || price < out.cost)) out = { city, q, side: 'npc', how: 'npc', price, cost: price, at: this.now, vol: Infinity };
-    this.memo.set(key, out);
+    this.bought.set(key, out);
     return out;
   }
 
@@ -123,10 +140,11 @@ export class Pricing {
   /** Handing the item straight to the highest buy order. The Black Market also takes better quality than it asks for. */
   sellNow(i, city, q = 1) {
     const { m } = this;
+    const most = city === BLACK_MARKET ? this.buyersAge : this.maxAge;
     let best = null;
     for (let k = city === BLACK_MARKET ? 1 : q; k <= q; k++) {
       const s = m.slot(i, city, k);
-      if (this.fresh(m.bidAt[s]) && (!best || m.bid[s] > best.price)) {
+      if (this.fresh(m.bidAt[s], most) && (!best || m.bid[s] > best.price)) {
         best = { city, side: 'bid', how: 'now', price: m.bid[s], net: saleNet(m.bid[s], { tax: this.tax }), at: m.bidAt[s], vol: m.vol[s], q: k };
       }
     }
@@ -268,7 +286,8 @@ export class Pricing {
 }
 
 const LAWLESS = new Set([BLACK_MARKET, CAERLEON]);
-const isRisky = (a, b) => {
+/** Whether the way from one market to another goes through full-loot zones. */
+export const isRisky = (a, b) => {
   if (a === b || (LAWLESS.has(a) && LAWLESS.has(b))) return false; // The Black Market stands in Caerleon.
   return a === null || b === null || LAWLESS.has(a) || LAWLESS.has(b);
 };

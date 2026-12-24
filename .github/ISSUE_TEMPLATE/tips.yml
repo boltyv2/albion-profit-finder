@@ -1,0 +1,32 @@
+name: Tip or recommendation
+description: Something that would make the program better, or something that is wrong in it
+labels: ["tips"]
+body:
+  - type: textarea
+    id: tip
+    attributes:
+      label: Your tip or recommendation
+      description: What should be different, and what would you use it for? For something that is wrong, say what you did and what you saw. You can drag a picture in here.
+    validations:
+      required: true
+  - type: dropdown
+    id: page
+    attributes:
+      label: Which page is it about?
+      options:
+        - The whole program
+        - Overview or Today's plan
+        - Flips, trades, enchanting or trips
+        - Item prices
+        - Crafting, refining, food or transmuting
+        - Artefact melding
+        - Gathering
+        - Farming, labourers or islands
+        - Crafting specs
+        - Profit log or price alerts
+        - Settings
+  - type: input
+    id: version
+    attributes:
+      label: Version of the program
+      description: You find it under Settings.

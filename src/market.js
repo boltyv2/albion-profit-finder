@@ -9,7 +9,7 @@ import { CITIES, DATA_DIR } from './config.js';
 const Q = 5;
 const HISTORY_DAYS = 7;
 // Bump when the averages are worked out in another way, so that saved ones are fetched again.
-const HISTORY_FORMAT = 3;
+export const HISTORY_FORMAT = 4;
 const ODD = 2.5;
 /** The "seen at" of a price the player typed in: never too old. */
 export const ALWAYS = 0xFFFFFFFF;
@@ -29,6 +29,7 @@ export class Market {
     this.bidAt = new Uint32Array(n);
     this.avg = new Float64Array(n); // average sale price over the last week
     this.vol = new Float64Array(n); // sales per day over the last week
+    this.trend = new Float64Array(n); // how much the last days differ from the ones before: -0.2 is a fifth cheaper
     this.pricesAt = 0;
     this.historyAt = 0;
     this.gold = null;
@@ -39,7 +40,8 @@ export class Market {
     this.fromGame = new Map(); // "ask" or "bid" and the slot, with the minute the player saw it on the market in the game.
   }
 
-  static ARRAYS = ['ask', 'askAt', 'bid', 'bidAt', 'avg', 'vol'];
+  // The last one came with version 2.1. Without it a saved file is still good for its prices.
+  static ARRAYS = ['ask', 'askAt', 'bid', 'bidAt', 'avg', 'vol', 'trend'];
 
   slot(i, city, q) {
     return (i * CITIES.length + city) * Q + q - 1;
@@ -95,8 +97,7 @@ export class Market {
         const rows = await apiGet(this.server, `history/${encodeURI(chunk.join(','))}?time-scale=24&date=${from}&end_date=${to}&qualities=1,2,3,4,5`);
         for (const id of chunk) {
           const i = this.index.get(id);
-          this.avg.fill(0, this.slot(i, 0, 1), this.slot(i + 1, 0, 1));
-          this.vol.fill(0, this.slot(i, 0, 1), this.slot(i + 1, 0, 1));
+          for (const k of ['avg', 'vol', 'trend']) this[k].fill(0, this.slot(i, 0, 1), this.slot(i + 1, 0, 1));
         }
         this.takeHistory(rows);
       } catch (err) {
@@ -116,6 +117,7 @@ export class Market {
       if (i === undefined || city < 0 || !(r.quality >= 1 && r.quality <= Q)) continue;
       const s = this.slot(i, city, r.quality);
       this.avg[s] = usualPrice(r.data);
+      this.trend[s] = trendOf(r.data);
       this.vol[s] = r.data.reduce((n, d) => n + d.item_count, 0) / HISTORY_DAYS;
     }
   }
@@ -156,7 +158,7 @@ export class Market {
       let at = 4 + n;
       for (const k of Market.ARRAYS) {
         const bytes = this[k].byteLength;
-        if (at + bytes > buf.length) return false;
+        if (at + bytes > buf.length) { if (k === 'trend') break; return false; }
         new Uint8Array(this[k].buffer).set(buf.subarray(at, at + bytes));
         at += bytes;
       }
@@ -172,7 +174,7 @@ export class Market {
   }
 
   /** Sets one price directly. Used by the tests. Ages are in minutes. */
-  set(id, city, { q = 1, ask = 0, askAge = 0, bid = 0, bidAge = 0, avg = 0, vol = 0, now = Date.now() } = {}) {
+  set(id, city, { q = 1, ask = 0, askAge = 0, bid = 0, bidAge = 0, avg = 0, vol = 0, trend = 0, now = Date.now() } = {}) {
     const s = this.slot(this.index.get(id), CITIES.indexOf(city), q);
     this.ask[s] = ask;
     this.askAt[s] = ask ? minutes(now) - askAge : 0;
@@ -180,6 +182,7 @@ export class Market {
     this.bidAt[s] = bid ? minutes(now) - bidAge : 0;
     this.avg[s] = avg;
     this.vol[s] = vol;
+    this.trend[s] = trend;
   }
 }
 
@@ -188,14 +191,26 @@ export class Market {
  * or by mistake, and one such sale spoils the average of the day. That only ever makes a day dearer, so the days are held against one from
  * the cheap end: where a quarter of all sales were made for less. Days far from that are left out.
  */
-export function usualPrice(days) {
+export const usualPrice = (days) => average(fairDays(days));
+
+function fairDays(days) {
   const list = days.filter((d) => d.item_count > 0 && d.avg_price > 0).sort((a, b) => a.avg_price - b.avg_price);
   const total = list.reduce((s, d) => s + d.item_count, 0);
-  if (!total) return 0;
   let seen = 0;
-  const low = list.find((d) => (seen += d.item_count) >= total / 4).avg_price;
-  const fair = list.filter((d) => d.avg_price <= low * ODD && d.avg_price >= low / ODD);
-  return fair.reduce((s, d) => s + d.item_count * d.avg_price, 0) / fair.reduce((s, d) => s + d.item_count, 0);
+  const low = list.find((d) => (seen += d.item_count) >= total / 4)?.avg_price;
+  return list.filter((d) => d.avg_price <= low * ODD && d.avg_price >= low / ODD);
+}
+const countOf = (list) => list.reduce((s, d) => s + d.item_count, 0);
+const average = (list) => (list.length ? list.reduce((s, d) => s + d.item_count * d.avg_price, 0) / countOf(list) : 0);
+
+const RECENT = 2; // Days that are held against the ones before.
+const ENOUGH = 5; // Sales on each side before it says anything.
+/** How much the last two days with sales differ from the rest of the week, or 0 when there is too little to go by. */
+export function trendOf(days) {
+  const list = fairDays(days).filter((d) => d.timestamp).sort((a, b) => (a.timestamp < b.timestamp ? -1 : 1));
+  const [before, last] = [list.slice(0, -RECENT), list.slice(-RECENT)];
+  if (before.length < 2 || countOf(before) < ENOUGH || countOf(last) < ENOUGH) return 0;
+  return average(last) / average(before) - 1;
 }
 
 /** The festivities endpoint gives .NET ticks: 100 ns steps since year 1. */

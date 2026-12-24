@@ -145,7 +145,7 @@ export async function find({ game, market, settings, books, now }, q, ready = as
     return p;
   };
   // What each item earns for its focus, wherever that is most. How many is only limited by what sells and what fits the mount.
-  const look = (p, only) => craft.find(p, { groups: GROUPS, focus: true, sell: q.sell, city: q.city, only, by: 'perFocus' }).map((r) => ({ ...r, room: r.units }));
+  const look = (p, only) => craft.find(p, { groups: GROUPS, focus: true, sell: q.sell, city: q.city, only, by: 'perFocus' }).filter((r) => !p.hides(r.i)).map((r) => ({ ...r, room: r.units }));
   const recipesOf = new Map(); // The recipes a spec helps.
   const ownOf = new Map(); // Those it helps most: the item it is named after.
   for (const r of game.recipes) {

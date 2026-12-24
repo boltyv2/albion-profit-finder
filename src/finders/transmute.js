@@ -1,9 +1,11 @@
 // Turning raw resources, runes, souls and relics into higher ones for silver.
 import { buyText, place, sellLines } from '../pricing.js';
+import { byCity } from './craft.js';
 
 export const maxAgeHours = 24;
 
-export function find(p, { buy = 'now', sell = 'any', sellWhere = 'any', city = 'any' } = {}) {
+/** apart: the best for every pair of cities, instead of the best of all. */
+export function find(p, { buy = 'now', sell = 'any', sellWhere = 'any', city = 'any', apart = false } = {}) {
   const { game } = p;
   const recipes = game.recipes.filter((r) => r.group === 'transmute').map((r) => ({
     ...r, i: game.byId.get(r.out), src: game.byId.get(r.res[0][0]), take: r.res[0][1],
@@ -38,30 +40,34 @@ export function find(p, { buy = 'now', sell = 'any', sellWhere = 'any', city = '
       if (!changed) break;
     }
     for (const [i, x] of made) {
-      const out = p.bestSell(i, { how: sell, where: sellWhere, city: c, from: c });
-      if (!out) continue;
-      const profit = out.net - x.cost;
-      if (profit <= 0) continue;
-      const it = game.items[i];
-      const units = p.units({ cost: x.cost, weight: it.w, vol: out.vol, moved: out.city !== c });
-      if (!units || best.get(i)?.total >= profit * units) continue;
-      best.set(i, {
-        i, q: 1, from: c, to: out.city, how: out.how, cost: x.cost, gross: out.price, net: out.net, profit, units, total: profit * units,
-        at: Math.min(x.at, out.at), vol: out.vol,
-        plan: {
-          needs: x.b.how === 'now' ? [{ id: game.items[x.start].id, city: c, q: 1, n: x.count }] : [],
-          fixed: x.cost - (x.b.how === 'now' ? x.b.cost * x.count : 0),
-          sale: { id: it.id, city: out.city, q: 1, how: out.how, n: 1, net: out.net, price: out.price, safe: out.safe },
-          cap: p.cap({ weight: it.w, moved: out.city !== c, vol: out.how === 'now' ? Infinity : out.vol }),
-        },
-        hauls: [{ from: c, to: out.city, kg: it.w }],
-        tag: `From ${label(game.items[x.start])}`,
-        lines: (actual) => [
-          { text: buyText(x.b, game.items[x.start].name, x.count), silver: -(actual?.paid[0] ?? x.b.cost) * x.count, ref: p.ref(x.b, x.start) },
-          ...x.steps.map((r) => ({ text: `Transmute to ${game.items[r.i].name} ${label(game.items[r.i])}`, silver: -r.fee })),
-          ...sellLines(p, out, i, it.name, 1, actual?.price),
-        ],
-      });
+      const ways = p.waysToSell(i, { how: sell, where: sellWhere, city: c, from: c });
+      for (const [out] of byCity(ways)) {
+        const key = apart ? `${i} ${c} ${out.city}` : i;
+        const profit = out.net - x.cost;
+        if (profit <= 0) continue;
+        const it = game.items[i];
+        const units = p.units({ cost: x.cost, weight: it.w, vol: out.vol, moved: out.city !== c });
+        const worth = p.weigh(profit * units, Math.min(x.at, out.at));
+        if (!units || best.get(key)?.worth >= worth) continue;
+        best.set(key, {
+          i, q: 1, from: c, to: out.city, how: out.how, cost: x.cost, gross: out.price, net: out.net, profit, units, total: profit * units, worth,
+          at: Math.min(x.at, out.at), vol: out.vol,
+          plan: {
+            needs: x.b.how === 'now' ? [{ id: game.items[x.start].id, city: c, q: 1, n: x.count }] : [],
+            fixed: x.cost - (x.b.how === 'now' ? x.b.cost * x.count : 0),
+            sale: { id: it.id, city: out.city, q: 1, how: out.how, n: 1, net: out.net, price: out.price, safe: out.safe },
+            cap: p.cap({ weight: it.w, moved: out.city !== c, vol: out.how === 'now' ? Infinity : out.vol }),
+          },
+          hauls: [{ from: c, to: out.city, kg: it.w }],
+          orders: x.b.how === 'order' ? [{ id: game.items[x.start].id, city: c, n: x.count, each: x.b.cost }] : undefined,
+          tag: `From ${label(game.items[x.start])}`,
+          lines: (actual) => [
+            { text: buyText(x.b, game.items[x.start].name, x.count), silver: -(actual?.paid[0] ?? x.b.cost) * x.count, ref: p.ref(x.b, x.start) },
+            ...x.steps.map((r) => ({ text: `Transmute to ${game.items[r.i].name} ${label(game.items[r.i])}`, silver: -r.fee })),
+            ...sellLines(p, out, i, it.name, 1, actual?.price),
+          ],
+        });
+      }
     }
   }
   return [...best.values()];

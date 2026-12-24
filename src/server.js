@@ -44,6 +44,13 @@ async function api(res, url) {
   if (name === 'trip') return send(res, 200, await service.trips(query));
   if (name === 'day') return send(res, 200, await service.day(query));
   if (name === 'next') return send(res, 200, await service.nextSpec(query));
+  if (name === 'ages') return send(res, 200, service.ages(url.searchParams.getAll('of')));
+  if (name === 'backup') {
+    // Where the program stands on this PC is nobody's business, in case the file is passed on.
+    const { folder, ...own } = service.backup.make();
+    res.setHeader('content-disposition', `attachment; filename="albion-profit-finder-${new Date().toLocaleDateString('sv-SE')}.json"`);
+    return send(res, 200, own);
+  }
   if (name === 'alerts') return send(res, 200, service.alertList());
   if (name === 'log') return send(res, 200, service.logView());
   if (name === 'manual') {
@@ -67,7 +74,8 @@ async function post(req, res, url) {
   let body = '';
   for await (const part of req) {
     body += part;
-    if (body.length > 1_000_000) return send(res, 413, { error: 'Too much' });
+    // A backup has the whole log in it.
+    if (body.length > (url.pathname === '/api/backup' ? 20_000_000 : 1_000_000)) return send(res, 413, { error: 'Too much' });
   }
   if (url.pathname === '/api/refresh') {
     service.refresh();
@@ -92,7 +100,12 @@ async function post(req, res, url) {
   if (url.pathname === '/api/alerts' || url.pathname === '/api/log') {
     if (!service.game || !service.market) return send(res, 503, { error: 'Still starting' });
     if (url.pathname === '/api/alerts') return await service.setAlerts(input?.alerts) ? send(res, 200, service.alertList()) : send(res, 400, { error: 'That alert is not complete' });
-    return await service.log.set({ server: service.settings.server, ...input }) ? send(res, 200, service.logView()) : send(res, 400, { error: 'That is not complete' });
+    return await service.setLog(input) ? send(res, 200, service.logView()) : send(res, 400, { error: 'That is not complete' });
+  }
+  if (url.pathname === '/api/backup') {
+    if (!service.game || !service.market) return send(res, 503, { error: 'Still starting' });
+    if (input?.skip === true) { await service.setSettings({}); await service.backup.decided(); return send(res, 200, service.state()); }
+    return await service.restore(input?.backup) ? send(res, 200, service.state()) : send(res, 400, { error: 'That is not a backup of this program' });
   }
   return send(res, 404, { error: 'Not found' });
 }

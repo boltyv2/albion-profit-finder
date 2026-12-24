@@ -1,6 +1,6 @@
 // Where things can be made and grown. A city and an island beside it have a market at hand.
 // A hideout and the three Rests do not, so everything is carried there and back.
-import { CITIES, mostLabourers, plotsOf, RESTS } from './config.js';
+import { CITIES, LABOURERS, mostLabourers, plotsOf, RESTS } from './config.js';
 import { returnRate } from './pricing.js';
 
 const RISK = 'Getting the materials there and the finished items back crosses full-loot zones. The profit does not include the risk of losing them.';
@@ -20,7 +20,10 @@ function named(list, plain) {
 
 /** The player's islands. `here` is false while their city is switched off. */
 export const islands = (s) => named(s.islands, (x) => (x.guild ? `${x.city} guild island` : `${x.city} island`))
-  .map((x) => ({ ...x, pick: `island:${x.id}`, flag: x.city, plots: plotsOf(x), most: mostLabourers(x), here: s.cities.includes(x.city) }));
+  .map((x) => ({
+    ...x, pick: `island:${x.id}`, flag: x.city, plots: plotsOf(x), most: mostLabourers(x), here: s.cities.includes(x.city),
+    crew: x.crew.map((w) => ({ ...w, name: LABOURERS[w.kind] })),
+  }));
 
 /** The player's hideouts. `here` is false until their zone is one the game knows. */
 export const hideouts = (game, s) => named(s.hideouts, (x) => x.zone || 'New hideout')
@@ -55,6 +58,12 @@ const hideoutSpot = (game, x) => ({
   name: x.name, flag: x.flag, phrase: `in ${x.name}`, market: null, bonus: game.hideouts[x.zone], power: game.power[x.power - 1], fee: x.fee, note: RISK,
 });
 
+/** The labourers of an island by what they can take. The ones without a kind can stand for any. */
+function crewsOf(x) {
+  const rest = x.labourers - x.crew.reduce((sum, w) => sum + w.n, 0);
+  return [...x.crew.map((w, k) => ({ ...w, id: `${k}` })), ...(rest > 0 ? [{ id: 'rest', n: rest, yield: x.yield }] : [])];
+}
+
 /**
  * Where to farm or keep labourers; `what` is 'farm' or 'labourers', and says how many places an island has for it.
  * A city as `pick`, or no island in the list, gives one plot or labourer beside each city.
@@ -63,11 +72,11 @@ export function grounds(p, what, pick = 'any') {
   const mine = islands(p.s).filter((x) => x.here && x[what] > 0 && (pick === 'any' || pick === x.pick));
   if (mine.length || pick.includes(':')) {
     return mine.map((x) => ({
-      id: x.pick, name: x.name, flag: x.flag, city: CITIES.indexOf(x.city), bonus: p.game.cities[x.city], places: x[what], yield: x.yield, mine: true,
+      id: x.pick, name: x.name, flag: x.flag, city: CITIES.indexOf(x.city), bonus: p.game.cities[x.city], places: x[what], crews: crewsOf(x), mine: true,
     }));
   }
   return p.cities.filter((c) => pick === 'any' || CITIES[c] === pick).map((c) => ({
-    id: CITIES[c], name: CITIES[c], flag: CITIES[c], city: c, bonus: p.game.cities[CITIES[c]], places: 1, yield: p.s.labourYield, mine: false,
+    id: CITIES[c], name: CITIES[c], flag: CITIES[c], city: c, bonus: p.game.cities[CITIES[c]], places: 1, crews: [{ id: 'rest', n: 1, yield: p.s.labourYield }], mine: false,
   }));
 }
 

@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { COLUMNS, PAGES, VIEWS } from '../public/views.js';
+import { COLUMNS, DOWNLOAD, PAGES, REPO, tipLink, VIEWS } from '../public/views.js';
 
 const read = (f) => fs.readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
 
 test('every page has an icon in the menu', async () => {
   globalThis.document = { createElementNS: () => ({ setAttribute() {}, append() {} }) };
   const { line } = await import('../public/icons.js');
-  for (const name of [...Object.keys(VIEWS), ...Object.keys(PAGES), 'choices', 'refresh', 'close']) assert.doesNotThrow(() => line(name), name);
+  for (const name of [...Object.keys(VIEWS), ...Object.keys(PAGES), 'choices', 'refresh', 'close', 'tips', 'repo']) assert.doesNotThrow(() => line(name), name);
 });
 
 test('a limit says what it is set to, for its usual value and for every other choice', () => {
@@ -33,4 +33,14 @@ test('the styles know every column that can be hidden, and bring everything they
   assert.ok(!/@import|https?:\/\/(?!www\.w3\.org)/.test(css));
   assert.match(read('fonts/OFL.txt'), /SIL Open Font License/);
   assert.match(read('icons-LICENSE.txt'), /ISC License/);
+});
+
+test('the link for tips opens the form with the label tips, and tells no more than the version', () => {
+  const url = new URL(tipLink('2.0'));
+  assert.equal(url.origin + url.pathname, `${REPO}/issues/new`);
+  assert.deepEqual([...url.searchParams], [['template', 'tips.yml'], ['labels', 'tips'], ['version', '2.0']]);
+  assert.equal(DOWNLOAD, `${REPO}/releases/latest`);
+  const form = fs.readFileSync(new URL('../.github/ISSUE_TEMPLATE/tips.yml', import.meta.url), 'utf8');
+  assert.match(form, /^labels: \["tips"\]$/m);
+  assert.match(form, /^ {4}id: version$/m);
 });

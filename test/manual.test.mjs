@@ -61,7 +61,7 @@ test('the page counts bonuses and focus the way the searches do', () => {
 });
 
 test('every place is offered, with the bonuses for this item', () => {
-  const d = data('T4_METALBAR', market(), { cities: ['Martlock'], alsoCraftAt: [], islands: [{ id: 'a', name: 'Home', guild: false, city: 'Thetford', level: 6, farm: 0, labourers: 0, yield: 150, fee: 70, craft: false }],
+  const d = data('T4_METALBAR', market(), { cities: ['Martlock'], alsoCraftAt: [], islands: [{ id: 'a', name: 'Home', guild: false, city: 'Thetford', level: 6, farm: 0, labourers: 0, crew: [], yield: 150, fee: 70, craft: false }],
     hideouts: [{ id: 'h', name: '', zone: 'Deathwisp Bog', power: 9, fee: 20, craft: false }, { id: 'x', name: '', zone: '', power: 9, fee: 20, craft: true }] });
   const by = (pick) => d.places.find((x) => x.pick === pick);
   const kinds = d.places.reduce((o, x) => ({ ...o, [x.kind]: (o[x.kind] || 0) + 1 }), {});
